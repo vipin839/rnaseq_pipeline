@@ -13,7 +13,9 @@ args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1) stop("usage: deseq2_pipeline.R <params.json> [--validate-only]")
 validate_only <- "--validate-only" %in% args
 
-script_path <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
+# Rscript encodes spaces in --file= as "~+~"; decode them, so the pipeline works from paths with spaces.
+script_path <- gsub("~+~", " ", sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1]),
+                    fixed = TRUE)
 script_dir <- dirname(normalizePath(script_path))
 for (f in c("qc_plots.R", "differential_expression.R", "visualization.R", "downstream_analysis.R")) {
   source(file.path(script_dir, f))

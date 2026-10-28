@@ -348,3 +348,65 @@ def interactive(project, samples, info, cfg):
             save_draft()
         except (ValueError, PipelineError) as e:
             ui.error(str(e))
+
+
+def _table_from_answer(value, samples):
+    """Build a design table from a headless answer; every sample must appear exactly once, nothing else."""
+    cols = value.get("columns")
+    rows = value.get("rows")
+    if not isinstance(cols, list) or not cols or not isinstance(rows, dict):
+        raise ValueError("the design needs 'columns' (list) and 'rows' (object sample -> values)")
+    cols = [V.column_name(c) for c in cols]
+    if len(set(cols)) != len(cols):
+        raise ValueError("column names must be unique")
+    if set(rows) != set(samples):
+        missing, extra = sorted(set(samples) - set(rows)), sorted(set(rows) - set(samples))
+        raise ValueError("the design must list exactly the samples of the count matrix"
+                         + (f"; missing: {', '.join(missing)}" if missing else "")
+                         + (f"; unknown: {', '.join(extra)}" if extra else ""))
+    table = {"columns": cols, "rows": {}}
+    for s in samples:  # count-matrix order, as in the interactive editor
+        row = rows[s]
+        if not isinstance(row, dict) or set(row) - set(cols):
+            raise ValueError(f"sample {s}: values must be an object with keys from 'columns' only")
+        table["rows"][s] = {c: str(row.get(c, "") or "").strip() for c in cols}
+    return table
+
+
+def headless_confirm(project, samples, info, cfg):
+    """Headless counterpart of interactive(): the caller supplies the complete design, which is validated
+    exactly like the terminal flow before it is saved. Nothing is filled in automatically."""
+    fields = public_fields(info)
+    reference_cfg = cfg.get("reference_level")
+    extra = {"samples": list(samples),
+             "public_fields": {k: sorted(v) for k, v in sorted(fields.items())},
+             "sample_info": {s: info.get(s, {}) for s in samples},
+             "default_formula": cfg.get("design_formula", "~ condition"),
+             "config_reference_level": None if reference_cfg in (None, "ask") else reference_cfg}
+
+    def check(value):
+        table = _table_from_answer(value, samples)
+        formula = str(value.get("formula") or "").strip()
+        variables = V.design_formula(formula, table["columns"])
+        levels = sorted({r[variables[-1]] for r in table["rows"].values() if r.get(variables[-1])})
+        reference = value.get("reference")
+        if not reference:
+            raise ValueError("the reference (baseline) level must be chosen explicitly")
+        raw = value.get("contrasts")
+        contrasts = default_contrasts(levels, reference) if raw in (None, []) else [tuple(c) for c in raw]
+        if any(len(c) != 2 for c in contrasts):
+            raise ValueError("each contrast must be [numerator, denominator]")
+        problems = validate(table, formula, reference, contrasts)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return {"table": table, "formula": formula, "reference": reference, "contrasts": contrasts}
+
+    d = ui.HEADLESS.answer("design", "design.confirm", "Confirm the experimental design for DESeq2", extra=extra,
+                           validate=check)
+    ui.ok("design is valid")
+    show(d["table"])
+    save_confirmed(project, d["table"], d["formula"], d["reference"], d["contrasts"])
+    project.state.pop("design_draft", None)
+    project.save()
+    ui.ok("design confirmed and saved (counts/sample_metadata.tsv, counts/design.json)")
+    return True

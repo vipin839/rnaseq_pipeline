@@ -58,7 +58,8 @@ def _fail_samples(ctx, stage, failures):
     if len(remaining) < 2 or ctx.dry_run:
         raise PipelineError(f"{stage}: too few valid samples remain ({len(remaining)})", stage=stage)
     if not ui.ask_yes_no(f"Continue with the remaining {len(remaining)} sample(s)? (failed samples are "
-                         "excluded from all downstream steps; their files are kept)", default=False):
+                         "excluded from all downstream steps; their files are kept)", default=False,
+                         key="samples.continue_after_failures", extra={"stage": stage, "failed": failures}):
         raise PipelineError(f"{stage}: stopped by user after sample failures", stage=stage,
                             remedy="fix the failed samples, use 'Samples' menu to re-include them, and resume")
 
@@ -480,8 +481,11 @@ class QualityGateStage(Stage):
                 "the recommendation above comes from the thresholds in config 'quality_gate'")
             options = [f"Accept recommendation ({'run fastp' if recommend else 'skip trimming'})",
                        "Run fastp", "Skip trimming", "Review the evidence per sample", "Stop pipeline"]
+            if ui.HEADLESS is not None:   # the per-sample review is part of the evidence; no menu loop
+                show_review(ctx, res)
             while True:
-                c = ui.choose("DECISION", options)
+                c = ui.choose("DECISION", options, key="quality_gate.trimming", allowed=[0, 1, 2, 4],
+                              extra={"statuses": sorted(statuses)})
                 if c != 3:
                     break
                 show_review(ctx, res)
@@ -491,7 +495,8 @@ class QualityGateStage(Stage):
             if decision == "skip" and recommend:
                 ui.warn("continuing without trimming despite the recommendation (your decision is recorded)")
         if "REVIEW" in statuses and decision == "skip":
-            if not ui.ask_yes_no("Some samples are flagged REVIEW (see reasons). Continue with them?", default=True):
+            if not ui.ask_yes_no("Some samples are flagged REVIEW (see reasons). Continue with them?", default=True,
+                                 key="quality_gate.continue_with_review_samples"):
                 raise UserAbort("stopped at quality gate (REVIEW samples)")
         d = {"decision": decision, "recommended": "trim" if recommend else "skip",
              "statuses": {s: r["status"] for s, r in res.items()}}
@@ -593,7 +598,8 @@ class ReferenceStage(Stage):
 
         def on_feature_type(alt, why, counts):
             if not ui.ask_yes_no(f"Count '{alt}' features instead (and skip StringTie2, which needs exons)?",
-                                 default=True):
+                                 default=True, key="reference.use_alternative_feature_type",
+                                 extra={"why": why, "counts": counts}):
                 return False
             ctx.cfg["featurecounts_parameters"]["feature_type"] = alt
             if counts.get("exon", 0) < counts.get("gene", 0) * 0.5:
@@ -606,7 +612,8 @@ class ReferenceStage(Stage):
         manifest, info = reference_manager.prepare(
             r, ctx.cfg, ctx.threads, ctx.mem_gb, ctx.sysinfo["ram_available_gb"], log,
             on_feature_type=on_feature_type,
-            confirm_ram=lambda need, avail: ui.ask_yes_no("Attempt the index build anyway?", default=False),
+            confirm_ram=lambda need, avail: ui.ask_yes_no("Attempt the index build anyway?", default=False,
+                                                          key="reference.build_index_despite_low_memory"),
             dry_run=ctx.dry_run)
         if ctx.dry_run:
             return [], {}, {}
@@ -676,7 +683,7 @@ class AlignmentStage(Stage):
             if need > avail:
                 ui.warn("alignment may run out of memory and be killed by the operating system. Close other "
                         "programs, lower 'threads', or use a machine with more RAM.")
-                if not ui.ask_yes_no("Start the alignment anyway?", default=False):
+                if not ui.ask_yes_no("Start the alignment anyway?", default=False, key="alignment.start_despite_low_memory"):
                     raise UserAbort("alignment postponed: not enough free memory")
         rows, failures, outs = [], {}, []
         for sid in ctx.samples:
@@ -845,21 +852,24 @@ class StrandednessStage(Stage):
             value, source = configured, "config (user-specified)"
             if cons and cons != configured:
                 ui.warn(f"configured strandedness '{configured}' disagrees with inferred '{cons}'")
-                i = ui.choose("Which strandedness should be used?", [f"{configured} (configured)", f"{cons} (inferred)"])
+                i = ui.choose("Which strandedness should be used?", [f"{configured} (configured)", f"{cons} (inferred)"],
+                              key="strandedness.resolve_conflict", extra={"confidence": conf, "note": note})
                 value, source = (configured, "config (confirmed against inference)") if i == 0 else (cons, "RSeQC (user-selected)")
             confidence = "user-specified"
         elif cons:
             ui.ok(f"inferred strandedness: {cons.upper()} ({conf} confidence; {note})")
-            if ui.ask_yes_no(f"Use '{cons}' strandedness for featureCounts/StringTie2?", default=True):
+            if ui.ask_yes_no(f"Use '{cons}' strandedness for featureCounts/StringTie2?", default=True,
+                             key="strandedness.accept_inferred", extra={"confidence": conf, "note": note}):
                 value, source, confidence = cons, "RSeQC infer_experiment", conf
             else:
-                value = options[ui.choose("Select strandedness", options)]
+                value = options[ui.choose("Select strandedness", options, key="strandedness.select",
+                                         extra={"inferred": cons})]
                 source, confidence = "user-selected (overrode inference)", "user-specified"
         else:
             print()
             ui.warn("Library strandedness could not be automatically established.")
             value = options[ui.choose("Select strandedness (check the library prep kit; dUTP/TruSeq Stranded = reverse)",
-                                      options)]
+                                      options, key="strandedness.select", extra={"inferred": None})]
             source, confidence = "user-selected (inference inconclusive)", "user-specified"
         rec = {"value": value, "source": source, "confidence": confidence,
                "featurecounts_flag": strandedness.FEATURECOUNTS_FLAG[value],
@@ -1021,7 +1031,9 @@ class CountMatrixStage(Stage):
                 if len(runs) > 1:
                     print(f"  {u}: {', '.join(runs)}")
             print("Runs of the same library (lanes / technical replicates) are normally SUMMED before DESeq2.")
-            if ui.ask_yes_no("Sum counts of runs belonging to the same biological sample?", default=True):
+            if ui.ask_yes_no("Sum counts of runs belonging to the same biological sample?", default=True,
+                             key="count_matrix.sum_technical_replicates",
+                             extra={"groups": {u: r for u, r in groups.items() if len(r) > 1}}):
                 count_matrix.write(genes, matrix, p.path("counts", "gene_count_matrix_per_run.tsv"),
                                    p.path("counts", "gene_count_matrix_per_run.csv"))
                 matrix = count_matrix.collapse(genes, matrix, {count_matrix_safe(u): r for u, r in groups.items()})
@@ -1083,7 +1095,8 @@ class DesignStage(Stage):
         for u in units:
             rec = p.samples[p.state["count_unit_runs"][u][0]]
             info[u] = {k: v for k, v in (rec.get("metadata") or {}).items() if isinstance(v, str)}
-        if not design.interactive(p, units, info, ctx.cfg):
+        confirm = design.headless_confirm if ui.HEADLESS is not None else design.interactive
+        if not confirm(p, units, info, ctx.cfg):
             raise UserAbort("design not confirmed yet")
         d = design.confirmed_design(p)
         meta = p.abs(d["metadata_file"])
@@ -1137,7 +1150,7 @@ class DESeq2Stage(Stage):
             f"PYTHON PIPELINE COMPLETE\nCount matrix: counts/gene_count_matrix.tsv\nMetadata: {d.get('metadata_file')}\n"
             f"Design: {d.get('formula')}\nSamples: {', '.join(d.get('samples', []))}\n"
             f"Reference: {(p.state.get('reference') or {}).get('label')}\nStrandedness: {s.get('value')}\n")
-        if not ctx.dry_run and not ui.ask_yes_no("Proceed to DESeq2?", default=True):
+        if not ctx.dry_run and not ui.ask_yes_no("Proceed to DESeq2?", default=True, key="deseq2.proceed"):
             raise UserAbort("DESeq2 not started")
         if ctx.dry_run:
             runner.run([ctx.envs.rscript() or "Rscript", "--vanilla", r_bridge.R_MAIN, "deseq2_params.json"],
@@ -1381,6 +1394,8 @@ def change_settings(ctx, stage):
 
 def run_stage(ctx, idx, stage):
     """Execute one stage with full START/VALIDATION/EXECUTION/POST-VALIDATION/checkpoint semantics."""
+    if ui.HEADLESS is not None:
+        ui.HEADLESS.stage_started(idx, stage.key, stage.title)
     ui.status("RUNNING", f"STEP {idx}: {stage.title} — START")
     for dep in stage.depends:
         s, why = stage_status(ctx, BY_KEY[dep])
@@ -1434,6 +1449,7 @@ def run_stage(ctx, idx, stage):
     params["settings"] = settings_snapshot(ctx.cfg, stage)
     ctx.cp.write(stage.key, outputs, params=params, depends_on=stage.depends, summary=summary)
     ctx.project.log_event(f"stage {stage.key} completed")
+    ui.event("stage_completed", key=stage.key, index=idx, summary=summary)
     ui.ok(f"STEP {idx}: {stage.title} — SUCCESS (checkpoint written)")
 
 
@@ -1446,10 +1462,11 @@ def run_pipeline(ctx, from_stage=None, only=None):
         s, why = stage_status(ctx, st)
         if s == "VALID":
             ui.ok(f"STEP {i}: {st.title} — already complete (checkpoint revalidated)")
+            ui.event("stage_valid", key=st.key, index=i)
             continue
         if s == "INVALID":
             ui.warn(f"STEP {i}: checkpoint no longer valid ({why}); stage will be re-run")
-        if not ctx.dry_run and not (ctx.auto and not st.expensive):
+        if not ctx.dry_run and ui.HEADLESS is None and not (ctx.auto and not st.expensive):
             choice = stage_screen(ctx, i, st)
             if choice != "run":
                 return False
@@ -1466,12 +1483,16 @@ def run_pipeline(ctx, from_stage=None, only=None):
             return False
         except UserAbort as e:
             ui.info(f"stopped: {e}")
+            ui.event("stage_stopped", key=st.key, index=i, reason=str(e))
+            if ui.HEADLESS is not None:
+                ui.HEADLESS.stop_reason = str(e)
             return False
         except PipelineError as e:
             if not e.stage:
                 e.stage = st.key
             ui.explain_failure(e)
             ctx.project.log_event(f"stage {st.key} failed: {e}")
+            ui.event("stage_failed", key=st.key, index=i, problem=str(e))
             return False
     if ctx.dry_run:
         ui.ok("dry run complete — nothing was executed or written")

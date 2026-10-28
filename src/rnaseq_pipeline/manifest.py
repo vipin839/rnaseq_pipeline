@@ -4,7 +4,7 @@ import platform
 import sys
 from datetime import datetime
 
-from . import __version__, dependency_manager, ui
+from . import __version__, dependency_manager, headless, ui
 from .checkpoint import fingerprint
 from .secrets import redacted
 from . import config as C
@@ -96,6 +96,7 @@ def write(ctx):
         "read_type": s.get("read_type"), "read_length": first.get("read_length"),
         "strandedness": {k: v for k, v in (s.get("strandedness") or {}).items() if k != "evidence"},
         "qc_decision": s.get("qc_decision"), "design": s.get("design"),
+        "headless_decisions": headless.applied_decisions(p.root),
         "threads": ctx.threads, "max_memory_gb": ctx.mem_gb,
         "parameters": redacted(cfg),
         "deseq2_settings": {k: cfg.get(k) for k in ("alpha", "log2fc_threshold", "lfc_test_threshold",

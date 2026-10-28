@@ -71,7 +71,7 @@ def preflight(path, needed_gb, cfg):
         return False
     if needed_gb * factor > free:
         ui.warn(f"storage is borderline (less than {factor}x the estimate is free)")
-        return ui.ask_yes_no("Proceed anyway?", default=False)
+        return ui.ask_yes_no("Proceed anyway?", default=False, key="storage.proceed_when_borderline")
     return True
 
 

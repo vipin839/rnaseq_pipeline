@@ -817,7 +817,7 @@ def test_low_memory_asks_before_alignment(project, tmp_path, monkeypatch):
     ctx = _ctx(dst)
     ctx.sysinfo["ram_available_gb"] = 0.1
     asked = []
-    monkeypatch.setattr(ui, "ask_yes_no", lambda q, default=None: asked.append(q) or False)
+    monkeypatch.setattr(ui, "ask_yes_no", lambda q, default=None, **kw: asked.append(q) or False)
     with pytest.raises(UserAbort) as e:
         workflow.run_stage(ctx, *_stage("alignment_completed"))
     assert asked and "memory" in str(e.value)
@@ -839,7 +839,7 @@ def test_r_failure_is_explained(project, tmp_path, monkeypatch, mode, expect, re
             "missing-package": "echo \"[ERROR] there is no package called ‘DESeq2’\"\nexit 1"}[mode]
     fake = _fake_tool(tmp_path, "Rscript", body)
     monkeypatch.setattr(type(ctx.envs), "rscript", lambda self: fake)
-    monkeypatch.setattr(ui, "ask_yes_no", lambda q, default=None: True)
+    monkeypatch.setattr(ui, "ask_yes_no", lambda q, default=None, **kw: True)
     with pytest.raises(PipelineError) as e:
         workflow.run_stage(ctx, *_stage("deseq2_completed"))
     assert expect in str(e.value), str(e.value)
@@ -919,7 +919,7 @@ def test_quality_gate_review_shows_evidence_then_returns_to_decision(project, tm
     ctx = _ctx(dst)
     offered, picks = [], iter(["Review", "Run fastp"])
 
-    def choose(title, options, default=None):
+    def choose(title, options, default=None, **kw):
         offered.append(list(options))
         want = next(picks)
         return next(i for i, o in enumerate(options) if o.startswith(want))

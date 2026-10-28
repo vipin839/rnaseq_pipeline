@@ -18,6 +18,9 @@ _LEVELS = {"WARNING": logging.WARNING, "ERROR": logging.ERROR, "FAILED": logging
 
 VERBOSE = False
 
+# headless.Session while a headless run is active (answers come from the decisions file, not the keyboard)
+HEADLESS = None
+
 
 def _use_color():
     return sys.stdout.isatty()
@@ -32,6 +35,14 @@ def status(tag, message):
     message = scrub(str(message))
     print(f"{label} {message}", flush=True)
     log.log(_LEVELS.get(tag, logging.INFO), "[%s] %s", tag, message)
+    if HEADLESS is not None:
+        HEADLESS.message(tag, message)
+
+
+def event(type_, **fields):
+    """Machine-readable progress event (headless runs only; no output in the terminal)."""
+    if HEADLESS is not None:
+        HEADLESS.emit(type_, **fields)
 
 
 def info(m): status("INFO", m)
@@ -103,8 +114,13 @@ def _input(prompt):
         raise UserAbort("input closed") from None
 
 
-def ask(prompt, default=None, validator=None, allow_empty=False):
-    """Ask for free text. validator(value) returns the cleaned value or raises ValueError."""
+def ask(prompt, default=None, validator=None, allow_empty=False, key=None):
+    """Ask for free text. validator(value) returns the cleaned value or raises ValueError.
+
+    key: the headless decision key (see headless.DECISION_KEYS); required for prompts reachable in headless runs."""
+    if HEADLESS is not None:
+        return HEADLESS.answer("text", key, prompt, default=default,
+                               validate=(lambda v: validator(v.strip())) if validator else None)
     suffix = f" [{default}]" if default not in (None, "") else ""
     while True:
         raw = _input(f"{prompt}{suffix}: ").strip()
@@ -122,7 +138,9 @@ def ask(prompt, default=None, validator=None, allow_empty=False):
         return raw
 
 
-def ask_yes_no(prompt, default=False):
+def ask_yes_no(prompt, default=False, key=None, extra=None):
+    if HEADLESS is not None:
+        return HEADLESS.answer("yes_no", key, prompt, default=default, extra=extra)
     hint = "[Y/n]" if default else "[y/N]"
     while True:
         raw = _input(f"{prompt} {hint}: ").strip().lower()
@@ -135,8 +153,13 @@ def ask_yes_no(prompt, default=False):
         print("  Please answer y or n.")
 
 
-def choose(title, options, prompt="Select", default=None):
-    """Numbered menu. Returns the 0-based index of the chosen option."""
+def choose(title, options, prompt="Select", default=None, key=None, allowed=None, extra=None):
+    """Numbered menu. Returns the 0-based index of the chosen option.
+
+    allowed: in headless mode, the option indices a caller may choose (e.g. not "review again")."""
+    if HEADLESS is not None:
+        return HEADLESS.answer("choose", key, title or prompt, options=list(options), default=default,
+                               allowed=allowed, extra=extra)
     if title:
         section(title)
     for i, opt in enumerate(options, 1):
@@ -152,8 +175,10 @@ def choose(title, options, prompt="Select", default=None):
         print(f"  Enter a number between 1 and {len(options)}.")
 
 
-def choose_many(prompt, items):
+def choose_many(prompt, items, key=None):
     """Select a subset: 'all', or comma/range list like '1,3-5'. Returns list of indices."""
+    if HEADLESS is not None:
+        return HEADLESS.answer("choose_many", key, prompt, options=list(items))
     for i, it in enumerate(items, 1):
         print(f"  {i}. {it}")
     while True:
@@ -178,6 +203,8 @@ def choose_many(prompt, items):
 
 def explain(what, why, consequence, options=None):
     """Context shown before a scientific decision: what is decided, why it matters, what follows."""
+    if HEADLESS is not None:
+        HEADLESS.note_explain({"decision": what, "why": why, "consequence": consequence, "options": options})
     print()
     kv([("Decision", what), ("Why it matters", why)] + ([("Options", options)] if options else [])
        + [("Consequence", consequence)])
@@ -185,6 +212,8 @@ def explain(what, why, consequence, options=None):
 
 
 def pause():
+    if HEADLESS is not None:
+        return
     _input("Press Enter to continue...")
 
 
@@ -216,6 +245,11 @@ def explain_failure(err):
     pairs += [("Impact", scrub(str(impact))), ("Retry", scrub(str(retry)))]
     kv(pairs)
     rule("!")
+    if HEADLESS is not None:
+        HEADLESS.last_error = {"stage": stage, "sample": getattr(err, "sample", None), "problem": scrub(str(err)),
+                               "cause": scrub(str(err.cause)) if getattr(err, "cause", None) else None,
+                               "remedy": scrub(str(err.remedy)) if getattr(err, "remedy", None) else None,
+                               "impact": scrub(str(impact)), "retry": scrub(str(retry))}
     log.error("FAILED stage=%s sample=%s problem=%s cause=%s remedy=%s impact=%s retry=%s",
               getattr(err, "stage", None), getattr(err, "sample", None), err,
               getattr(err, "cause", None), getattr(err, "remedy", None), impact, retry)

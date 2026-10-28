@@ -1,5 +1,7 @@
 """Interactive terminal application: main menu, project wizard, resume/validate, dependencies, references."""
 import argparse
+import contextlib
+import json
 import os
 import re
 import shutil
@@ -9,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from . import doctor, project_health
+from . import doctor, headless, project_health
 from . import (PipelineError, Terminated, install_signal_handlers, UserAbort, __version__, alignment, data_manager, dependency_manager, entrez, environment_manager, logger, reference_manager, runner, storage, system_check, ui, workflow)
 from . import config as C
 from . import validators as V
@@ -71,6 +73,48 @@ class App:
         info = self.sysinfo(project.root)
         ctx = workflow.Context(project, cfg, envs, info, dry_run=self.args.dry_run, auto=self.args.auto)
         return ctx
+
+    def headless_run(self, root, decisions=None, events=None):
+        """Run the remaining steps without prompts (see headless.py / docs/HEADLESS_CONTRACT.md)."""
+        p = Project.open(root)
+        session = headless.Session(p.root, decisions, events)   # ContractError for a bad decisions file
+        try:
+            p.lock()
+        except PipelineError as e:
+            session.close()
+            raise e
+        logger.attach_project(p.path("logs"))
+        ui.HEADLESS = session
+        session.capture_output()
+        session.emit("run_started", pipeline_version=__version__, pid=os.getpid())
+        try:
+            missing = ([] if p.active_samples() else ["no usable samples"]) + \
+                      ([] if p.state.get("reference") else ["no reference selected"])
+            if missing:
+                return session.finish("failed", headless.EXIT_FAILED,
+                                      error={"problem": "; ".join(missing), "stage": None,
+                                             "remedy": "create the project with samples and a reference"})
+            if workflow.run_pipeline(self.context(p)):
+                return session.finish("completed", headless.EXIT_OK, warnings=session.warnings)
+            if session.last_error:
+                return session.finish("failed", headless.EXIT_FAILED, error=session.last_error)
+            return session.finish("stopped", headless.EXIT_STOPPED, reason=session.stop_reason)
+        except headless.DecisionRequired:
+            return session.finish("awaiting_decision", headless.EXIT_DECISION)
+        except headless.ContractError as e:
+            return session.finish("failed", headless.EXIT_FAILED,
+                                  error={"problem": str(e), "stage": session.stage,
+                                         "cause": "headless contract violation"})
+        except Terminated as e:
+            session.finish("terminated", headless.EXIT_TERMINATED, reason=e.signame)
+            return headless.EXIT_TERMINATED
+        except PipelineError as e:
+            ui.explain_failure(e)
+            return session.finish("failed", headless.EXIT_FAILED, error=session.last_error)
+        finally:
+            ui.HEADLESS = None
+            session.close()
+            p.unlock()
 
     def open_project(self, root):
         p = Project.open(root)
@@ -1048,6 +1092,16 @@ def parse_args(argv):
                     help="re-verify a project (checkpoints, outputs, report, manifest) and print PROJECT HEALTH")
     ap.add_argument("--runtime-env", choices=["tools", "r"],
                     help="print the path of the bundled conda environment file (for installing the tools)")
+    hg = ap.add_argument_group("headless (non-interactive) interface, see docs/HEADLESS_CONTRACT.md")
+    hg.add_argument("--headless-run", metavar="DIR", help="run the remaining steps of a project without prompts; "
+                    "decisions come from the decisions file (exit 75 = a decision is needed)")
+    hg.add_argument("--decisions", metavar="FILE", help="decisions file (default DIR/headless/decisions.json)")
+    hg.add_argument("--events", metavar="FILE", help="event log, JSON lines (default DIR/headless/events.jsonl)")
+    hg.add_argument("--create-project", metavar="SPEC", help="create a project from a JSON spec; prints JSON")
+    hg.add_argument("--validate-fastq", nargs="+", metavar="FILE",
+                    help="validate one FASTQ file or a pair (R1 R2) with the pipeline's validator; prints JSON")
+    hg.add_argument("--describe", action="store_true",
+                    help="print the headless contract (steps, decision keys, exit codes, references) as JSON")
     ap.add_argument("--verbose", "-v", action="store_true", help="show debug output and commands")
     ap.add_argument("--version", action="version", version=f"Pipeline Version: {__version__}")
     return ap.parse_args(argv)
@@ -1087,6 +1141,39 @@ def main(argv=None):
                       file=sys.stderr)
             print(path)
             return 0
+        if args.describe:
+            print(json.dumps(headless.describe(), indent=2))
+            return 0
+        if args.validate_fastq:
+            from . import fastq_validator
+            if len(args.validate_fastq) > 2:
+                print(json.dumps({"contract_version": headless.CONTRACT_VERSION,
+                                  "error": {"problem": "give one file, or a pair R1 R2"}}))
+                return headless.EXIT_USAGE
+            fv = app.cfg["fastq_validation"]
+            r1, r2 = args.validate_fastq[0], (args.validate_fastq[1] if len(args.validate_fastq) == 2 else None)
+            rows = fastq_validator.validate_sample("upload", r1, r2, fv["allowed_bases"], fv["quality_offset"])
+            print(json.dumps({"contract_version": headless.CONTRACT_VERSION, "rows": rows}, default=str))
+            return 0 if all(r["status"] != "FAILED" for r in rows) else headless.EXIT_FAILED
+        if args.create_project:
+            try:
+                spec = json.loads(Path(args.create_project).read_text(encoding="utf-8"))
+                with contextlib.redirect_stdout(sys.stderr):   # stdout carries only the JSON result
+                    out = headless.create_project(spec, app.projects_dir, app.cfg)
+            except (OSError, ValueError, headless.ContractError, PipelineError) as e:
+                print(json.dumps({"contract_version": headless.CONTRACT_VERSION,
+                                  "error": {"problem": str(e), "remedy": getattr(e, "remedy", None)}}))
+                return headless.EXIT_USAGE
+            print(json.dumps(out, indent=2))
+            return 0
+        if args.headless_run:
+            folder = _project_folder(args.headless_run, app.projects_dir)
+            try:
+                return app.headless_run(folder, args.decisions, args.events)
+            except (headless.ContractError, ValueError) as e:
+                print(json.dumps({"contract_version": headless.CONTRACT_VERSION,
+                                  "error": {"problem": f"decisions file: {e}"}}))
+                return headless.EXIT_USAGE
         if args.check:
             rep = doctor.run(app.cfg, app.envs, app.projects_dir, app.config_sources, quick=args.quick)
             doctor.show(rep)
