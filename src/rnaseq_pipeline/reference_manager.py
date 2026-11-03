@@ -313,6 +313,102 @@ def _gunzip_to(src, dest, log_file):
         os.replace(tmp, dest)
 
 
+GFF_GENE_TYPES = {"gene", "ncRNA_gene", "pseudogene", "transposable_element_gene"}
+GFF_PREFIXES = ("gene:", "transcript:", "rna:", "mrna:", "mRNA:")
+
+
+def _gff_attrs(text):
+    from urllib.parse import unquote
+    out = {}
+    for part in text.strip().strip(";").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = unquote(v.strip())
+    return out
+
+
+def _gff_id(value):
+    for p in GFF_PREFIXES:
+        if value.startswith(p):
+            return value[len(p):]
+    return value
+
+
+def _gtf_attr(**kv):
+    return " ".join(f'{k} "{str(v).replace(chr(34), chr(39))}";' for k, v in kv.items() if v)
+
+
+def gff3_to_gtf(src, dest):
+    """Convert a GFF3 annotation to the GTF that HISAT2, StringTie and featureCounts read (gene, transcript and exon
+    lines with gene_id, transcript_id, gene_name, gene_biotype). Two passes, because some providers (e.g. Gramene
+    maize) list exons before their transcripts; output is sorted by sequence (in file order) and position.
+    Returns {"genes": n, "transcripts": n, "exons": n, "orphan_exons": n}."""
+    genes, tx, seq_order = {}, {}, {}
+
+    def lines():
+        with open(src, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("##FASTA"):
+                    return
+                if line.startswith("#") or not line.strip():
+                    continue
+                f = line.rstrip("\n").split("\t")
+                if len(f) == 9:
+                    yield f
+
+    for f in lines():
+        seq_order.setdefault(f[0], len(seq_order))
+        a = _gff_attrs(f[8])
+        if "ID" not in a:
+            continue
+        fid = _gff_id(a["ID"])
+        if f[2] in GFF_GENE_TYPES:
+            genes[fid] = {"f": f, "name": a.get("Name") or a.get("gene_name") or "",
+                          "biotype": a.get("biotype") or a.get("gene_biotype") or a.get("gene_type") or ""}
+        elif "Parent" in a:
+            tx[fid] = {"f": f, "gene": _gff_id(a["Parent"].split(",")[0]),
+                       "biotype": a.get("biotype") or a.get("transcript_biotype") or ""}
+    recs, n_ex, orphans = [], 0, 0
+
+    def attrs_for(gene_id, tid=None):
+        g = genes.get(gene_id, {})
+        name = g.get("name", "")
+        return _gtf_attr(gene_id=gene_id, transcript_id=tid, gene_name=name if name and name != gene_id else "",
+                         gene_biotype=g.get("biotype", ""))
+
+    for gid, g in genes.items():
+        f = g["f"]
+        recs.append((seq_order[f[0]], int(f[3]), 0, f[:2] + ["gene"] + f[3:8] + [attrs_for(gid)]))
+    for tid, t in tx.items():
+        if t["gene"] not in genes:
+            continue                                   # e.g. exons/CDS of a transcript whose parent is not a gene
+        f = t["f"]
+        recs.append((seq_order[f[0]], int(f[3]), 1, f[:2] + ["transcript"] + f[3:8] + [attrs_for(t["gene"], tid)]))
+    for f in lines():
+        if f[2] != "exon":
+            continue
+        a = _gff_attrs(f[8])
+        for parent in a.get("Parent", "").split(","):
+            pid = _gff_id(parent.strip())
+            if pid in tx and tx[pid]["gene"] in genes:
+                recs.append((seq_order[f[0]], int(f[3]), 2, f[:2] + ["exon"] + f[3:8] + [attrs_for(tx[pid]["gene"], pid)]))
+                n_ex += 1
+            elif pid in genes:                         # exon attached directly to a gene (single-transcript genes)
+                recs.append((seq_order[f[0]], int(f[3]), 2, f[:2] + ["exon"] + f[3:8] + [attrs_for(pid, pid + ".t1")]))
+                n_ex += 1
+            else:
+                orphans += 1
+    recs.sort(key=lambda r: (r[0], r[1], r[2]))
+    tmp = Path(str(dest) + ".part")
+    with open(tmp, "w", encoding="utf-8") as out:
+        out.write("#!converted from GFF3 by rnaseq-pipeline\n")
+        for r in recs:
+            out.write("\t".join(r[3]) + "\n")
+    os.replace(tmp, dest)
+    return {"genes": len(genes), "transcripts": sum(1 for t in tx.values() if t["gene"] in genes),
+            "exons": n_ex, "orphan_exons": orphans}
+
+
 def acquire(ref, paths, log_file):
     """Download (catalog) or link (custom) genome + GTF into the store."""
     for d in (paths.genome.parent, paths.gtf.parent, paths.checksums, paths.logs, paths.transcripts.parent):
@@ -341,6 +437,17 @@ def acquire(ref, paths, log_file):
                 ui.ok(f"{part} checksum " + ("verified against provider" if ok else "not published; SHA-256 recorded"))
             _gunzip_to(gz, dest, log_file)
             record[part] = {"url": url, "path": str(dest), "checksum": str(exp)}
+            if part == "annotation" and pkg[part].get("format") == "gff3" and not runner.DRY_RUN:
+                raw = dest.with_name("annotation.gff3")
+                os.replace(dest, raw)
+                stats = gff3_to_gtf(raw, dest)
+                if not stats["exons"]:
+                    raise PipelineError("the GFF3 annotation contains no usable exons", stage="reference",
+                                        cause=f"{stats}", remedy="choose another annotation for this genome")
+                ui.ok(f"annotation converted from GFF3: {stats['genes']} genes, {stats['transcripts']} transcripts, "
+                      f"{stats['exons']} exons")
+                record[part]["converted_from"] = "gff3"
+                record[part]["conversion"] = stats
         if pkg.get("transcripts"):
             record["transcripts"] = {"url": pkg["transcripts"]["url"], "downloaded": False,
                                      "note": "optional; not required for HISAT2/featureCounts in v1"}

@@ -402,6 +402,7 @@ def describe():
                          "annotation_release": v["annotation_release"],
                          "approx_download_gb": round(v.get("genome", {}).get("approx_size_gb", 0)
                                                      + v.get("annotation", {}).get("approx_size_gb", 0), 2),
-                         "index_approx_size_gb": v.get("index_approx_size_gb")}
+                         "index_approx_size_gb": v.get("index_approx_size_gb"),
+                         "variety": v.get("variety"), "genome_size_bp": v.get("genome_size_bp")}
                      for k, v in cat["packages"].items()},
     }
