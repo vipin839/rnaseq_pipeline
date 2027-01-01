@@ -71,16 +71,8 @@ class Terminal:
         return got
 
     def interrupt(self):
-        """Ctrl+C, and again if nothing happens: Python misses a signal that arrives in the instant between printing the
-        prompt and waiting for the answer. Only a program types that fast; nothing is accepted meanwhile."""
-        for _ in range(4):
-            self.type("\x03")
-            end = time.monotonic() + 3
-            while time.monotonic() < end and self.p.poll() is None:
-                if self._read(0.1) is False or self.text[self.seen:].replace("^C", "").strip():
-                    return
-            if self.p.poll() is not None:
-                return
+        """One Ctrl+C. It must be enough at any moment, also in the instant between printing a question and waiting."""
+        self.type("\x03")
 
     def end(self, timeout=30):
         end = time.monotonic() + timeout
@@ -209,6 +201,39 @@ def test_terminate_at_a_menu(tmp_path, terminal):
     q = Project.open(p.root)
     q.lock()
     q.unlock()
+
+
+@pytest.mark.parametrize("sig, code", [(signal.SIGTERM, 143), (signal.SIGHUP, 143), (signal.SIGINT, 130)])
+def test_no_signal_is_lost_before_the_program_waits(tmp_path, sig, code):
+    """The signal arrives after the last Python instruction and before the program sleeps. Python runs its handlers only
+    between its own instructions, so the C functions raise() and "wait" are called here without any instruction between."""
+    script = tmp_path / "s.py"
+    script.write_text(f"""
+import builtins, ctypes, functools, select, sys
+from rnaseq_pipeline import Terminated, install_signal_handlers, ui
+install_signal_handlers()
+c_raise, sent = getattr(ctypes.CDLL(None), "raise"), []
+def signal_first(wait):
+    def call(*a):
+        steps = [] if sent else [functools.partial(c_raise, {int(sig)})]
+        sent.append(1)
+        return list(map(functools.partial.__call__, steps + [functools.partial(wait, *a)]))[-1]
+    return call
+builtins.input, select.select = signal_first(input), signal_first(select.select)
+try: ui._input("Select: ")
+except Terminated: sys.exit(143)
+except KeyboardInterrupt: sys.exit(130)
+""")
+    fd, child = pty.openpty()
+    p = subprocess.Popen([sys.executable, str(script)], stdin=child, stdout=child, stderr=child, start_new_session=True,
+                         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT / "src"), "LANG": "C.UTF-8"})
+    os.close(child)
+    try:
+        assert p.wait(timeout=10) == code
+    finally:
+        p.kill()
+        p.wait()
+        os.close(fd)
 
 
 def test_a_problem_leads_back_to_the_project_menu(tmp_path, terminal):

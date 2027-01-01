@@ -209,6 +209,8 @@ class Environments:
             code, listing, _ = runner.tool_streams([exe, "list", "-p", prefix], timeout=300)
             if code == 0 and listing:
                 versions.append(f"# ===== {name} environment ({prefix.name}) =====\n{listing}")
+            elif text:                                           # otherwise the failed export is named already
+                self.export_problems.append(f"{name}: conda could not list the packages of {prefix}")
         if documents:
             (out_dir / "environment.yml").write_text("---\n".join(documents))
             written.append(out_dir / "environment.yml")

@@ -45,8 +45,11 @@ kept, installed, shown and shared.
 * **GFF3 conversion** keeps nested transcripts, names with special characters and exons given only as CDS and UTR, and
   refuses contradictions. Records that were left out are counted and shown.
 
-* **An environment without package records no longer stops the report.** Old: if conda listed no package for an environment (seen with
-  micromamba), step 15 ended with a Python error. New: the report is made, and the missing list is named as a problem.
+* **A package list that conda cannot make no longer stops the report.** Old: if conda listed no package for an environment, or failed,
+  step 15 ended with a Python error or refused its own report. New: the report is made and says which list is missing and why; the
+  versions of all programs are recorded as before. A list that was made and is gone is still refused.
+* **Ctrl+C and stop requests work at any moment.** Old: a signal that arrived in the instant between printing a question and waiting for
+  the answer had no effect until the next key (34 of 1,770 under load). New: none of 1,884 was lost.
 * **Every checksum in the project manifest belongs to the file as it is now.** Old: `system_information.txt` was written
   again for the report, and the manifest kept the checksum of the first version.
 * **A report that is made again has a right list of checksums.** Old: the manifest then listed the earlier checksums of the

@@ -2,9 +2,12 @@
 import codecs
 import logging
 import os
+import select
 import shutil
+import signal
 import sys
 import textwrap
+import threading
 
 from . import UserAbort, logger
 from .secrets import scrub
@@ -157,8 +160,29 @@ def table(rows, headers, max_col=40):
         print(fmt.format(*r).rstrip())
 
 
+def _wait_for_line():
+    """Sleep until a line was typed or a signal came. input() alone loses a signal that arrives in the instant between
+    printing the question and sleeping (Ctrl+C or a stop request then has no effect until the next key); the wake-up pipe
+    keeps it."""
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    os.set_blocking(w, False)
+    before = signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    try:
+        while sys.stdin.fileno() not in select.select([sys.stdin.fileno(), r], [], [])[0]:
+            os.read(r, 64)                # the handler of the signal has run by now; it raises if the program shall stop
+    finally:
+        signal.set_wakeup_fd(before)
+        os.close(r)
+        os.close(w)
+
+
 def _input(prompt):
     try:
+        if sys.stdin is not None and sys.stdin.isatty() and threading.current_thread() is threading.main_thread():
+            print(prompt, end="", flush=True)
+            _wait_for_line()
+            return input()
         return input(prompt)
     except EOFError:
         print()

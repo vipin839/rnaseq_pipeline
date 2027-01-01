@@ -22,8 +22,8 @@ def link(report_dir, path, label=None):
 
 
 def _repro_list(p, R):
-    """Reproducibility files. A conda export that could not exist (tools not run from conda) is stated as such; one
-    that should exist and does not still shows as '(missing)', which fails report validation."""
+    """Reproducibility files. A conda export that could not exist (tools not run from conda) or that conda could not make is
+    stated as such, with the reason; one that was made and is gone shows as '(missing)', which fails report validation."""
     from .manifest import CONDA_EXPORT_FILES
     mf = p.path("pipeline_manifest", "manifest.json")
     try:
@@ -34,12 +34,16 @@ def _repro_list(p, R):
     for f in ("manifest.json", "manifest.yaml", "environment.yml", "package_versions.txt",
               "system_information.txt", "R_sessionInfo.txt"):
         path = p.path("pipeline_manifest", f)
-        if f in CONDA_EXPORT_FILES and not path.exists() and conda.get("exportable") is False:
-            items.append(f"<li>{esc(f)} — not produced: {esc(conda.get('reason'))} (tool versions are recorded in "
+        failed = bool(conda.get("problems")) and f not in (conda.get("files") or [])
+        if f in CONDA_EXPORT_FILES and not path.exists() and (conda.get("exportable") is False or failed):
+            why = "; ".join(conda["problems"]) if failed else conda.get("reason")
+            items.append(f"<li>{esc(f)} — not produced: {esc(why)} (tool versions are recorded in "
                          f"{link(R, p.path('logs', 'software_versions.tsv'))} and manifest.json)</li>")
         else:
             items.append(f"<li>{link(R, path)}</li>")
     items.append(f"<li>{link(R, p.path('logs', 'software_versions.tsv'))}</li>")
+    if conda.get("problems"):
+        items.append(f"<li>The record of the conda environments is not complete: {esc('; '.join(conda['problems']))}</li>")
     return "<ul>" + "".join(items) + "</ul>"
 
 

@@ -149,3 +149,37 @@ def test_an_export_without_any_package_is_a_problem_not_a_crash(base):
     names = [f.name for f in files]
     assert "system_information.txt" in names and not [n for n in names if n.startswith("environment")]
     assert len(env.export_problems) == 1 and "no package is listed" in env.export_problems[0]
+
+
+@pytest.mark.parametrize("record, files, refused", [
+    ({"exportable": True, "files": [], "problems": ["tools: conda could not export /x: no package is listed"]}, [], False),
+    ({"exportable": True, "files": ["environment.yml", "package_versions.txt"], "problems": []}, [], True),
+    ({"exportable": True, "files": ["environment.yml", "package_versions.txt"], "problems": ["r: damaged"]},
+     ["package_versions.txt"], True),
+    ({"exportable": True, "files": ["environment.yml", "package_versions.txt"], "problems": ["r: damaged"]},
+     ["environment.yml", "package_versions.txt"], False)])
+def test_report_names_a_list_that_could_not_be_made_and_still_notices_a_lost_one(tmp_path, record, files, refused):
+    from types import SimpleNamespace
+    from rnaseq_pipeline import report_manager
+    for d in ("pipeline_manifest", "logs", "reports"):
+        (tmp_path / d).mkdir()
+    for f in ["manifest.yaml", "system_information.txt", "R_sessionInfo.txt", *files]:
+        (tmp_path / "pipeline_manifest" / f).write_text("x")
+    (tmp_path / "logs" / "software_versions.tsv").write_text("x")
+    (tmp_path / "pipeline_manifest" / "manifest.json").write_text(json.dumps({"conda_export": record}))
+    page = report_manager._repro_list(SimpleNamespace(path=tmp_path.joinpath), tmp_path / "reports")
+    assert ("(missing)" in page) is refused                 # this text makes the check of the finished report fail
+    for problem in record["problems"]:
+        assert problem in page
+
+
+def test_a_package_list_that_fails_is_a_named_problem(base):
+    root = base / "conda"
+    conda(root / "bin" / "conda")
+    f = root / "bin" / "conda"
+    f.write_text(f.read_text().replace('ls "$prefix/conda-meta"; exit 0', "exit 1"))
+    conda_env(root / "envs" / "rnaseq-tools", ["hisat2"], [("hisat2", "2.2.1")])
+    env = environments(root)
+    env.export(base / "out")
+    assert (base / "out" / "environment.yml").exists() and not (base / "out" / "package_versions.txt").exists()
+    assert len(env.export_problems) == 1 and "could not list" in env.export_problems[0]
