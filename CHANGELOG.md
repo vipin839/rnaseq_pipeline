@@ -45,6 +45,8 @@ kept, installed, shown and shared.
 * **GFF3 conversion** keeps nested transcripts, names with special characters and exons given only as CDS and UTR, and
   refuses contradictions. Records that were left out are counted and shown.
 
+* **An environment without package records no longer stops the report.** Old: if conda listed no package for an environment (seen with
+  micromamba), step 15 ended with a Python error. New: the report is made, and the missing list is named as a problem.
 * **Every checksum in the project manifest belongs to the file as it is now.** Old: `system_information.txt` was written
   again for the report, and the manifest kept the checksum of the first version.
 * **A report that is made again has a right list of checksums.** Old: the manifest then listed the earlier checksums of the

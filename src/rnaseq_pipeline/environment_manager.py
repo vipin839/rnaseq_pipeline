@@ -172,11 +172,13 @@ class Environments:
             data = yaml.safe_load(text) if code == 0 and text else None
         except yaml.YAMLError as e:
             data, err = None, str(e)
-        listed = {_package_name(d) for d in (data or {}).get("dependencies", []) if isinstance(d, str)} \
+        # an environment without package records is exported as "dependencies:" with nothing behind it, which YAML reads as None
+        listed = {_package_name(d) for d in data.get("dependencies") or [] if isinstance(d, str)} \
             if isinstance(data, dict) else set()
         if not listed:
+            reason = f"exit code {code}" if code else "no package is listed"
             self.export_problems.append(f"{name}: conda could not export {prefix}: "
-                                        f"{((err or '').strip().splitlines() or [f'exit code {code}'])[-1][:200]}")
+                                        f"{((err or '').strip().splitlines() or [reason])[-1][:200]}")
             return None
         absent = sorted(set(installed_packages(prefix)) - listed)
         if absent:

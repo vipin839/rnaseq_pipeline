@@ -112,6 +112,8 @@ jobs:
           cache-environment: true
       - name: Create the R environment
         run: micromamba create -y -f src/rnaseq_pipeline/envs/rnaseq-r.yml
+      - name: Allow private mounts (two tests fill a real 1 MB disk; Ubuntu 24.04 forbids them by default)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: All tests, and none may be skipped
         env:
           RNASEQ_PACKAGING_TESTS: "1"
@@ -121,8 +123,9 @@ jobs:
           "$PYTHON" -m venv "$RUNNER_TEMP/tests" && PY="$RUNNER_TEMP/tests/bin/python" && export PATH="$RUNNER_TEMP/tests/bin:$PATH"
           "$PY" -m pip install -q -e ".[dev]" pytest-xdist build pipx
           "$PY" --version
-          "$PY" -m pytest tests -q -n 3 --dist loadscope --ignore=tests/integration/test_stage_matrix.py --junitxml=first.xml
-          "$PY" -m pytest tests/integration/test_stage_matrix.py -q -n 3 --junitxml=second.xml
+          "$PY" -m pytest tests -q -rs -n 3 --dist loadscope --ignore=tests/integration/test_stage_matrix.py --junitxml=first.xml || failed=1
+          "$PY" -m pytest tests/integration/test_stage_matrix.py -q -rs -n 3 --junitxml=second.xml || failed=1
+          [ -z "$failed" ]
           "$PY" - <<'END'
           import xml.etree.ElementTree as E
           suites = [s for f in ("first.xml", "second.xml") for s in E.parse(f).getroot().iter("testsuite")]

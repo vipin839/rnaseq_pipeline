@@ -136,3 +136,16 @@ def test_two_versions_of_a_program(base, monkeypatch):
     monkeypatch.setenv("PATH", os.pathsep.join([str(base / "a"), str(base / "b"), "/usr/bin", "/bin"]))
     found = [c for c in dependency_manager.conflicts() if c.startswith("hisat2:")]
     assert len(found) == 1 and "2.2.1 is used" in found[0] and str(Path(base / "b" / "hisat2")) in found[0]
+
+
+def test_an_export_without_any_package_is_a_problem_not_a_crash(base):
+    """micromamba writes "dependencies:" with nothing behind it for an environment without package records."""
+    root = base / "conda"
+    conda(root / "bin" / "conda")
+    (root / "bin" / "conda").write_text('#!/bin/sh\n[ "$1" = list ] && exit 0\necho "name: x"; echo "dependencies:"\n')
+    conda_env(root / "envs" / "rnaseq-tools", ["hisat2"], [])
+    env = environments(root)
+    files = env.export(base / "out", {"os": "Linux"})
+    names = [f.name for f in files]
+    assert "system_information.txt" in names and not [n for n in names if n.startswith("environment")]
+    assert len(env.export_problems) == 1 and "no package is listed" in env.export_problems[0]
