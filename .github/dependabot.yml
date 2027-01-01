@@ -1,0 +1,10 @@
+# Only the GitHub actions. The scientific programs are fixed in src/rnaseq_pipeline/envs and change with packaging/update_locks.sh.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
