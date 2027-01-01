@@ -21,6 +21,43 @@ organisms:
     scientific_name: Saccharomyces cerevisiae
     taxon_id: 4932
     bioc_orgdb: org.Sc.sgd.db
+  arabidopsis:
+    scientific_name: Arabidopsis thaliana
+    taxon_id: 3702
+    bioc_orgdb: org.At.tair.db
+  rice:
+    scientific_name: Oryza sativa
+    taxon_id: 4530
+  maize:
+    scientific_name: Zea mays
+    taxon_id: 4577
+  tomato:
+    scientific_name: Solanum lycopersicum
+    taxon_id: 4081
+  potato:
+    scientific_name: Solanum tuberosum
+    taxon_id: 4113
+  soybean:
+    scientific_name: Glycine max
+    taxon_id: 3847
+  indian_mustard:
+    scientific_name: Brassica juncea
+    taxon_id: 3707
+  sorghum:
+    scientific_name: Sorghum bicolor
+    taxon_id: 4558
+  chilli:
+    scientific_name: Capsicum annuum
+    taxon_id: 4072
+  grapevine:
+    scientific_name: Vitis vinifera
+    taxon_id: 29760
+  pigeonpea:
+    scientific_name: Cajanus cajan
+    taxon_id: 3821
+  barley:
+    scientific_name: Hordeum vulgare
+    taxon_id: 4513
 
 packages:
   # ------------------------------- HUMAN -------------------------------
@@ -167,6 +204,367 @@ packages:
     checksum: {type: bsd_sum}
     index_approx_size_gb: 0.02
     genome_size_bp: 12100000
+
+  # ------------------------------- PLANTS (Ensembl Plants release 63; Gramene for maize lines) -------
+  # Large genomes (maize, chilli, barley) need 8-16 GB of RAM and several hours for the HISAT2 index.
+  # Bread wheat (14.5 Gb) is not offered: its index does not fit a typical lab server.
+  arabidopsis_tair10_ep63:
+    organism: arabidopsis
+    source: ensembl_plants
+    assembly: TAIR10
+    variety: "Col-0"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/arabidopsis_thaliana/dna/Arabidopsis_thaliana.TAIR10.dna.toplevel.fa.gz
+      approx_size_gb: 0.036
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/arabidopsis_thaliana/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/arabidopsis_thaliana/Arabidopsis_thaliana.TAIR10.63.gtf.gz
+      approx_size_gb: 0.011
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/arabidopsis_thaliana/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.18
+    genome_size_bp: 119668634
+
+  rice_nipponbare_irgsp1_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: IRGSP-1.0
+    variety: "japonica, Nipponbare"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa/dna/Oryza_sativa.IRGSP-1.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.115
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa/Oryza_sativa.IRGSP-1.0.63.gtf.gz
+      approx_size_gb: 0.009
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.56
+    genome_size_bp: 373245519
+
+  rice_indica_9311_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: ASM465v1
+    variety: "indica, 93-11"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_indica/dna/Oryza_indica.ASM465v1.dna.toplevel.fa.gz
+      approx_size_gb: 0.126
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_indica/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_indica/Oryza_indica.ASM465v1.63.gtf.gz
+      approx_size_gb: 0.007
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_indica/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.64
+    genome_size_bp: 427004890
+
+  rice_ir64_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: OsIR64RS1
+    variety: "indica, IR64"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_ir64/dna/Oryza_sativa_ir64.OsIR64RS1.dna.toplevel.fa.gz
+      approx_size_gb: 0.118
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_ir64/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_ir64/Oryza_sativa_ir64.OsIR64RS1.63.gtf.gz
+      approx_size_gb: 0.009
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_ir64/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.58
+    genome_size_bp: 390000000
+
+  rice_n22_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: OsN22RS2
+    variety: "aus, Nagina 22 (N22)"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_n22/dna/Oryza_sativa_n22.OsN22RS2.dna.toplevel.fa.gz
+      approx_size_gb: 0.118
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_n22/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_n22/Oryza_sativa_n22.OsN22RS2.63.gtf.gz
+      approx_size_gb: 0.008
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_n22/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.58
+    genome_size_bp: 390000000
+
+  rice_pr106_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: Os127742RS1
+    variety: "indica, PR106"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_pr106/dna/Oryza_sativa_pr106.Os127742RS1.dna.toplevel.fa.gz
+      approx_size_gb: 0.119
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_pr106/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_pr106/Oryza_sativa_pr106.Os127742RS1.63.gtf.gz
+      approx_size_gb: 0.009
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_pr106/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.58
+    genome_size_bp: 390000000
+
+  rice_mh63_ep63:
+    organism: rice
+    source: ensembl_plants
+    assembly: MH63RS2
+    variety: "indica, Minghui 63"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_mh63/dna/Oryza_sativa_mh63.MH63RS2.dna.toplevel.fa.gz
+      approx_size_gb: 0.12
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/oryza_sativa_mh63/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_mh63/Oryza_sativa_mh63.MH63RS2.63.gtf.gz
+      approx_size_gb: 0.01
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/oryza_sativa_mh63/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.59
+    genome_size_bp: 395000000
+
+  maize_b73_v5_ep63:
+    organism: maize
+    source: ensembl_plants
+    assembly: Zm-B73-REFERENCE-NAM-5.0
+    variety: "B73"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/zea_mays/dna/Zea_mays.Zm-B73-REFERENCE-NAM-5.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.645
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/zea_mays/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/zea_mays/Zea_mays.Zm-B73-REFERENCE-NAM-5.0.63.gtf.gz
+      approx_size_gb: 0.015
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/zea_mays/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 3.27
+    genome_size_bp: 2182075994
+
+  tomato_sl4_ep63:
+    organism: tomato
+    source: ensembl_plants
+    assembly: SL4.0
+    variety: "Heinz 1706"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/solanum_lycopersicum_gca000188115v5cm/dna/Solanum_lycopersicum_gca000188115v5cm.SL4.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.236
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/solanum_lycopersicum_gca000188115v5cm/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/solanum_lycopersicum_gca000188115v5cm/Solanum_lycopersicum_gca000188115v5cm.SL4.0.63.gtf.gz
+      approx_size_gb: 0.007
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/solanum_lycopersicum_gca000188115v5cm/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 1.17
+    genome_size_bp: 782475302
+
+  potato_soltub3_ep63:
+    organism: potato
+    source: ensembl_plants
+    assembly: SolTub_3.0
+    variety: "DM 1-3 516 R44"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/solanum_tuberosum/dna/Solanum_tuberosum.SolTub_3.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.209
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/solanum_tuberosum/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/solanum_tuberosum/Solanum_tuberosum.SolTub_3.0.63.gtf.gz
+      approx_size_gb: 0.009
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/solanum_tuberosum/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 1.22
+    genome_size_bp: 810000000
+
+  soybean_wm82_v2_ep63:
+    organism: soybean
+    source: ensembl_plants
+    assembly: Glycine_max_v2.1
+    variety: "Williams 82"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/glycine_max/dna/Glycine_max.Glycine_max_v2.1.dna.toplevel.fa.gz
+      approx_size_gb: 0.287
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/glycine_max/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/glycine_max/Glycine_max.Glycine_max_v2.1.63.gtf.gz
+      approx_size_gb: 0.017
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/glycine_max/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 1.47
+    genome_size_bp: 978495272
+
+  mustard_juncea_ep63:
+    organism: indian_mustard
+    source: ensembl_plants
+    assembly: ASM1870372v1
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/brassica_juncea/dna/Brassica_juncea.ASM1870372v1.dna.toplevel.fa.gz
+      approx_size_gb: 0.257
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/brassica_juncea/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/brassica_juncea/Brassica_juncea.ASM1870372v1.63.gtf.gz
+      approx_size_gb: 0.017
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/brassica_juncea/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 1.4
+    genome_size_bp: 930000000
+
+  sorghum_ncbiv3_ep63:
+    organism: sorghum
+    source: ensembl_plants
+    assembly: Sorghum_bicolor_NCBIv3
+    variety: "BTx623"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/sorghum_bicolor/dna/Sorghum_bicolor.Sorghum_bicolor_NCBIv3.dna.toplevel.fa.gz
+      approx_size_gb: 0.203
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/sorghum_bicolor/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/sorghum_bicolor/Sorghum_bicolor.Sorghum_bicolor_NCBIv3.63.gtf.gz
+      approx_size_gb: 0.009
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/sorghum_bicolor/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 1.06
+    genome_size_bp: 708735318
+
+  chilli_ep63:
+    organism: chilli
+    source: ensembl_plants
+    assembly: ASM51225v2
+    variety: "Zunla-1"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/capsicum_annuum/dna/Capsicum_annuum.ASM51225v2.dna.toplevel.fa.gz
+      approx_size_gb: 0.903
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/capsicum_annuum/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/capsicum_annuum/Capsicum_annuum.ASM51225v2.63.gtf.gz
+      approx_size_gb: 0.006
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/capsicum_annuum/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 4.8
+    genome_size_bp: 3200000000
+
+  grapevine_t2t_ep63:
+    organism: grapevine
+    source: ensembl_plants
+    assembly: ASM3070453v1
+    variety: "PN40024 (T2T)"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/vitis_vinifera/dna/Vitis_vinifera.ASM3070453v1.dna.toplevel.fa.gz
+      approx_size_gb: 0.144
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/vitis_vinifera/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/vitis_vinifera/Vitis_vinifera.ASM3070453v1.63.gtf.gz
+      approx_size_gb: 0.007
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/vitis_vinifera/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.75
+    genome_size_bp: 500000000
+
+  pigeonpea_v11_ep63:
+    organism: pigeonpea
+    source: ensembl_plants
+    assembly: C.cajan_V1.1
+    variety: "Asha (ICPL 87119)"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/cajanus_cajan_gca000340665v2gb/dna/Cajanus_cajan_gca000340665v2gb.C.cajan_V1.1.dna.toplevel.fa.gz
+      approx_size_gb: 0.168
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/cajanus_cajan_gca000340665v2gb/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/cajanus_cajan_gca000340665v2gb/Cajanus_cajan_gca000340665v2gb.C.cajan_V1.1.63.gtf.gz
+      approx_size_gb: 0.007
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/cajanus_cajan_gca000340665v2gb/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 0.91
+    genome_size_bp: 605000000
+
+  barley_morexv3_ep63:
+    organism: barley
+    source: ensembl_plants
+    assembly: MorexV3
+    variety: "Morex"
+    annotation_release: Ensembl Plants 63
+    chromosome_style: plain
+    genome:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/hordeum_vulgare/dna/Hordeum_vulgare.MorexV3_pseudomolecules_assembly.dna.toplevel.fa.gz
+      approx_size_gb: 1.259
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/fasta/hordeum_vulgare/dna/CHECKSUMS
+    annotation:
+      url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/hordeum_vulgare/Hordeum_vulgare.MorexV3_pseudomolecules_assembly.63.gtf.gz
+      approx_size_gb: 0.007
+      checksum_url: https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/release-63/gtf/hordeum_vulgare/CHECKSUMS
+    checksum: {type: bsd_sum}
+    index_approx_size_gb: 6.34
+    genome_size_bp: 4225605719
+
+  maize_mo17_gramene:
+    organism: maize
+    source: gramene
+    assembly: Zm-Mo17-REFERENCE-YAN-1.0
+    variety: "Mo17"
+    annotation_release: Gramene maize release 5
+    chromosome_style: plain
+    genome:
+      url: https://ftp.gramene.org/maize/release-5/fasta/zea_maysmo17/dna/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.615
+    annotation:
+      url: https://ftp.gramene.org/maize/release-5/gff3/zea_maysmo17/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.gff3.gz
+      approx_size_gb: 0.012
+      format: gff3
+    checksum: {type: none}
+    index_approx_size_gb: 3.27
+    genome_size_bp: 2180000000
+
+  maize_w22_gramene:
+    organism: maize
+    source: gramene
+    assembly: Zm-W22-REFERENCE-NRGENE-2.0
+    variety: "W22"
+    annotation_release: Gramene maize release 5
+    chromosome_style: plain
+    genome:
+      url: https://ftp.gramene.org/maize/release-5/fasta/zea_maysw22/dna/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.dna.toplevel.fa.gz
+      approx_size_gb: 0.64
+    annotation:
+      url: https://ftp.gramene.org/maize/release-5/gff3/zea_maysw22/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.gff3.gz
+      approx_size_gb: 0.007
+      format: gff3
+    checksum: {type: none}
+    index_approx_size_gb: 3.21
+    genome_size_bp: 2140000000
 
 # Optional auxiliary resources (never downloaded automatically).
 # These are R/Bioconductor packages installed into the R env on request.

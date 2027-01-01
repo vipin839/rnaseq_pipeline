@@ -1,10 +1,11 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-projects/
+/projects/
 *.lock
 .lock
-RNAseq_*/
+# anchored: unanchored, it matched src/rnaseq_pipeline/ on case-insensitive filesystems (Windows, macOS)
+/RNAseq_*/
 build/
 dist/
 *.egg-info/

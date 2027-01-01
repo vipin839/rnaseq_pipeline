@@ -7,31 +7,10 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__
+from . import __version__, featurecounts, report_parts
+from .evidence import write_text
+from .report_parts import esc
 from .secrets import redacted
-
-CSS = """
-:root{--fg:#1d2330;--muted:#5b6475;--bg:#ffffff;--panel:#f5f7fa;--line:#dde2ea;--accent:#1f5fae;--ok:#2e7d32;--warn:#b26a00;--bad:#c62828}
-@media (prefers-color-scheme: dark){:root{--fg:#e6e9ef;--muted:#9aa3b2;--bg:#12151b;--panel:#1b2029;--line:#2c3340;--accent:#6ea8ff;--ok:#66bb6a;--warn:#ffb74d;--bad:#ef5350}}
-body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);background:var(--bg);margin:0;line-height:1.5}
-main{max-width:1150px;margin:0 auto;padding:24px 16px 80px}
-nav{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:8px 16px;font-size:13px;overflow-x:auto;white-space:nowrap}
-nav a{margin-right:12px;color:var(--accent);text-decoration:none}
-h1{margin:8px 0 4px}h2{border-bottom:2px solid var(--line);padding-bottom:4px;margin-top:40px}
-.muted{color:var(--muted)}.ok{color:var(--ok);font-weight:600}.warn{color:var(--warn);font-weight:600}.bad{color:var(--bad);font-weight:600}
-table{border-collapse:collapse;width:100%;font-size:13px;margin:8px 0 16px;display:block;overflow-x:auto}
-th,td{border:1px solid var(--line);padding:4px 8px;text-align:left;white-space:nowrap}th{background:var(--panel)}
-.kv td:first-child{font-weight:600;width:230px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
-figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px}
-figure img{width:100%;height:auto;background:#fff}figcaption{font-size:12px;color:var(--muted)}
-code,pre{background:var(--panel);border-radius:4px;padding:1px 4px;font-size:12px}pre{padding:8px;overflow-x:auto}
-.banner{background:#fff3cd;color:#664d03;border:1px solid #ffe69c;padding:8px 12px;border-radius:6px}
-"""
-
-
-def esc(x):
-    return html.escape(str(x)) if x is not None else ""
 
 
 def link(report_dir, path, label=None):
@@ -43,8 +22,8 @@ def link(report_dir, path, label=None):
 
 
 def _repro_list(p, R):
-    """Reproducibility files. A conda export that could not exist (tools not run from conda) is stated as such; one
-    that should exist and does not still shows as '(missing)', which fails report validation."""
+    """Reproducibility files. A conda export that could not exist (tools not run from conda) or that conda could not make is
+    stated as such, with the reason; one that was made and is gone shows as '(missing)', which fails report validation."""
     from .manifest import CONDA_EXPORT_FILES
     mf = p.path("pipeline_manifest", "manifest.json")
     try:
@@ -55,12 +34,16 @@ def _repro_list(p, R):
     for f in ("manifest.json", "manifest.yaml", "environment.yml", "package_versions.txt",
               "system_information.txt", "R_sessionInfo.txt"):
         path = p.path("pipeline_manifest", f)
-        if f in CONDA_EXPORT_FILES and not path.exists() and conda.get("exportable") is False:
-            items.append(f"<li>{esc(f)} — not produced: {esc(conda.get('reason'))} (tool versions are recorded in "
+        failed = bool(conda.get("problems")) and f not in (conda.get("files") or [])
+        if f in CONDA_EXPORT_FILES and not path.exists() and (conda.get("exportable") is False or failed):
+            why = "; ".join(conda["problems"]) if failed else conda.get("reason")
+            items.append(f"<li>{esc(f)} — not produced: {esc(why)} (tool versions are recorded in "
                          f"{link(R, p.path('logs', 'software_versions.tsv'))} and manifest.json)</li>")
         else:
             items.append(f"<li>{link(R, path)}</li>")
     items.append(f"<li>{link(R, p.path('logs', 'software_versions.tsv'))}</li>")
+    if conda.get("problems"):
+        items.append(f"<li>The record of the conda environments is not complete: {esc('; '.join(conda['problems']))}</li>")
     return "<ul>" + "".join(items) + "</ul>"
 
 
@@ -115,18 +98,54 @@ def _tsv_rows(path):
 
 
 def kv_table(pairs):
-    return "<table class='kv'>" + "".join(f"<tr><td>{esc(k)}</td><td>{v}</td></tr>" for k, v in pairs) + "</table>"
+    return "<table class='kv'>" + "".join(
+        f"<tr><th scope='row'>{esc(k)}</th><td>{v}</td></tr>" for k, v in pairs) + "</table>"
 
 
-def fig(report_dir, png, caption):
+# What each plot shows, for readers who have not seen one before
+PLOTS = {
+    "pca": ("Samples by overall similarity (PCA)", "Each point is a sample. Samples close together have similar "
+            "expression overall. Replicates of a group should lie together; a sample far from its group deserves a "
+            "look at its quality."),
+    "sample_distance_heatmap": ("Distances between samples", "Darker means more alike. Replicates should be most "
+                                "alike to each other."),
+    "sample_correlation_heatmap": ("Correlation between samples", "Values near 1 mean very similar expression."),
+    "library_sizes": ("Counted reads per sample", "Moderate differences are normal and are corrected for. A sample "
+                      "with far fewer reads than the others gives less certain values."),
+    "normalized_count_distribution": ("Distribution of normalized counts", "After normalization the boxes should be "
+                                      "at similar heights."),
+    "volcano_plot": ("Volcano plot", "Each point is a gene. Right: more in the first group; left: more in the second. "
+                     "Higher: stronger evidence. Dashed lines are the limits for a significant gene."),
+    "ma_plot": ("MA plot", "Each point is a gene; mean count from left to right, change up or down. Changes of genes "
+                "with few reads are uncertain."),
+    "significant_genes_heatmap": ("Significant genes in every sample", "Colours show, for each gene, whether a sample "
+                                  "is above or below the gene's mean. They do not compare genes with each other."),
+    "top_genes_heatmap": ("Genes with the strongest evidence in every sample", "Colours show, for each gene, whether "
+                          "a sample is above or below the gene's mean."),
+}
+
+
+def fig(report_dir, png, name=None):
     p = Path(png)
+    title, meaning = PLOTS[name or p.stem]
     if not p.exists():
         return ""
     rel = os.path.relpath(p, report_dir)
     pdf = p.with_suffix(".pdf")
     extra = f" · {link(report_dir, pdf, 'PDF')}" if pdf.exists() else ""
-    return f"<figure><a href='{esc(rel)}'><img src='{esc(rel)}' alt='{esc(caption)}' loading='lazy'></a>" \
-           f"<figcaption>{esc(caption)}{extra}</figcaption></figure>"
+    return f"<figure><a href='{esc(rel)}'><img src='{esc(rel)}' alt='{esc(title)}. {esc(meaning)}'></a>" \
+           f"<figcaption><b>{esc(title)}</b>{extra}<br>{esc(meaning)}</figcaption></figure>"
+
+
+def abundance_section(p, R, cfg):
+    if not cfg["stringtie_parameters"].get("enabled", True):
+        return ("<p>StringTie disabled. Gene testing uses featureCounts. "
+                + link(R, p.path("stringtie","SKIPPED.txt")) + "</p>")
+    return (
+        "<p>Reference-guided quantification (<code>-e -G annotation.gtf</code>) of annotated transcripts. "
+        "These TPM values are an independent result and are <b>not</b> the DESeq2 input.</p>"
+        f"<p>{link(R, p.path('stringtie', 'merged', 'gene_tpm_matrix.tsv'))} · "
+        f"{link(R, p.path('stringtie', 'merged', 'transcript_tpm_matrix.tsv'))}</p>")
 
 
 def generate(ctx):
@@ -250,19 +269,20 @@ def generate(ctx):
                   ("StringTie flag", esc(strand.get("stringtie_flag") or "(none)"))]) +
         (f"<table><tr><th>Sample</th><th>Forward fraction</th><th>Reverse fraction</th><th>Undetermined</th></tr>{ev_rows}</table>"
          if ev_rows else ""))
-    sec("stringtie", "StringTie2 (transcript-level, reference-guided)",
-        "<p>Reference-guided quantification (<code>-e -G annotation.gtf</code>) of annotated transcripts. "
-        "These TPM values are an independent result and are <b>not</b> the DESeq2 input.</p>"
-        f"<p>{link(R, p.path('stringtie', 'merged', 'gene_tpm_matrix.tsv'))} · "
-        f"{link(R, p.path('stringtie', 'merged', 'transcript_tpm_matrix.tsv'))}</p>")
+    sec("stringtie", "Transcript abundance", abundance_section(p, R, cfg))
     fc_stats = p.path("featurecounts", "featurecounts_stats.json")
-    fc_rows = ""
+    fc_rows, unit = "", "Read pairs" if p.is_paired() else "Reads"
     if fc_stats.exists():
         st = json.loads(fc_stats.read_text())
         fc_rows = "".join(f"<tr><td>{esc(k)}</td><td>{mark(f'assigned:{k}', fint(v['assigned']))}</td>"
+                          f"<td>{fint(v['input']) if v.get('input') else '-'}</td><td>"
+                          f"{str(v['assigned_input_pct']) + '%' if v.get('input') else '-'}</td>"
                           f"<td>{v['total']:,}</td><td>{v['assigned_pct']}%</td></tr>" for k, v in st.items())
     sec("featurecounts", "featureCounts",
-        f"<table><tr><th>Sample</th><th>Assigned</th><th>Total</th><th>Assigned %</th></tr>{fc_rows}</table>"
+        f"<table><tr><th>Sample</th><th>Assigned</th><th>{unit} given</th><th>Share of {unit.lower()}</th>"
+        f"<th>Alignments</th><th>Share of alignments</th></tr>{fc_rows}</table>"
+        f"<p>{unit} that fit several places are listed once per place under Alignments, and are not counted for genes "
+        "unless this was chosen.</p>"
         f"<p>{link(R, p.path('featurecounts', 'featurecounts.txt'))} · {link(R, p.path('featurecounts', 'featurecounts.summary'))}</p>")
     cms = p.path("counts", "count_matrix_summary.txt")
     counted = _column_sums(p.path("counts", "gene_count_matrix.tsv"))
@@ -275,10 +295,9 @@ def generate(ctx):
     ds = p.path("results", "deseq2", "deseq2_summary.json")
     summ = json.loads(ds.read_text()) if ds.exists() else {}
     plots = p.path("results", "plots")
-    qc_figs = "".join(fig(R, plots / f"{n}.png", t) for n, t in (
-        ("pca", "PCA"), ("sample_distance_heatmap", "Sample distance heatmap"),
-        ("sample_correlation_heatmap", "Sample correlation heatmap"), ("library_sizes", "Library sizes"),
-        ("normalized_count_distribution", "Normalized count distributions")))
+    qc_figs = "".join(fig(R, plots / f"{n}.png") for n in (
+        "pca", "sample_distance_heatmap", "sample_correlation_heatmap", "library_sizes",
+        "normalized_count_distribution"))
     sec("deseq2", "DESeq2",
         kv_table([("Genes in matrix", esc(summ.get("genes_input"))),
                   ("Genes tested (after low-count filter)", esc(summ.get("genes_tested"))),
@@ -291,18 +310,21 @@ def generate(ctx):
     for name, c in (summ.get("contrasts") or {}).items():
         cdir = p.path("results", "deseq2", name)   # never the recorded absolute path (the project may have moved)
         pdir = plots / name
+        steps = "".join(f"<tr><th scope='row'>{esc(w)}</th><td class='n'>{fint(n)}</td><td>{esc(x)}</td></tr>"
+                        for w, n, x in report_parts.fate(p, summ, name, summ.get("alpha")))
+        steps = f"<h4>What happened to the genes</h4><table><tr><th>Step</th><th>Genes</th><th>Meaning</th></tr>{steps}</table>"
         body += f"<h3>{esc(name)}</h3>" + kv_table([
-            ("Comparison", esc(f"{c['numerator']} vs {c['denominator']} (denominator = baseline)")),
+            ("Comparison", esc(f"{c['numerator']} compared with {c['denominator']}. Positive log2 fold change: more in "
+                               f"{c['numerator']}; negative: more in {c['denominator']}")),
             ("Significance criteria", f"padj &lt; {summ.get('alpha')} AND |log2FC| &ge; {summ.get('log2fc_threshold')}"),
             ("Genes tested", mark(f"tested:{name}", c["genes_tested"])),
             ("Significant", f"<b>{mark(f'significant:{name}', c['significant'])}</b> (<span class='bad'>up "
                             f"{mark(f'up:{name}', c['up'])}</span>, <span style='color:var(--accent);"
                             f"font-weight:600'>down {mark(f'down:{name}', c['down'])}</span>)"),
             ("Files", " · ".join(link(R, cdir / f) for f in ("full_results.tsv", "significant_results.tsv",
-                                                             "upregulated.tsv", "downregulated.tsv", "statistics.txt")))])
-        body += "<div class='grid'>" + "".join(fig(R, pdir / f"{n}.png", t) for n, t in (
-            ("volcano_plot", "Volcano plot"), ("ma_plot", "MA plot"),
-            ("significant_genes_heatmap", "Significant genes heatmap"), ("top_genes_heatmap", "Top genes heatmap"))) + "</div>"
+                                                             "upregulated.tsv", "downregulated.tsv", "statistics.txt")))]) + steps
+        body += "<div class='grid'>" + "".join(fig(R, pdir / f"{n}.png") for n in (
+            "volcano_plot", "ma_plot", "significant_genes_heatmap", "top_genes_heatmap")) + "</div>"
         cols = ["gene_id", "baseMean", "log2FoldChange", "lfcSE", "pvalue", "padj"]
         body += "<h4>Top upregulated</h4>" + tsv_table(cdir / "top_upregulated.tsv", 15, cols)
         body += "<h4>Top downregulated</h4>" + tsv_table(cdir / "top_downregulated.tsv", 15, cols)
@@ -317,15 +339,111 @@ def generate(ctx):
     sec("repro", "Reproducibility", _repro_list(p, R) +
         f"<p>Every executed command is recorded in {link(R, p.path('logs', 'commands.jsonl'))}.</p>")
 
-    nav = "".join(f"<a href='#{i}'>{esc(t)}</a>" for i, t, _ in sections)
-    content = "".join(f"<section id='{i}'><h2>{esc(t)}</h2>{b}</section>" for i, t, b in sections)
+    manifest = {}
+    mf = p.path("pipeline_manifest", "manifest.json")
+    if mf.exists():
+        manifest = json.loads(mf.read_text(encoding="utf-8"))
+    text, cites = report_parts.methods(p, cfg, summ, manifest)
+    extra = {
+        "summary": ("Results in short", _summary(ctx, summ, pilot)),
+        "explorer": ("Find a gene", ("<p>Click a gene to see its count in every sample. The list can be sorted by any "
+                                     "column.</p>" + report_parts.explorer_html()) if summ else
+                     "<p class='muted'>(no results)</p>"),
+        "decisions": ("Decisions made in this analysis",
+                      "<table><tr><th>Question</th><th>Answer</th><th>Basis</th></tr>" + "".join(
+                          f"<tr><th scope='row'>{esc(q)}</th><td>{esc(x)}</td><td>{esc(w)}</td></tr>"
+                          for q, x, w in report_parts.decisions(p)) + "</table>"),
+        "methods": ("Methods text for a paper",
+                    "<p>Check this text before you use it. It is made from the recorded settings and versions.</p>"
+                    f"<div class='answer' id='methods-text'><p>{esc(text)}</p><ol>"
+                    + "".join(f"<li>{esc(c)}</li>" for c in cites) + "</ol></div><p class='js-only'>"
+                    "<button type='button' class='act' id='copy-methods'>Copy</button> <span id='copy-state' "
+                    "role='status'></span></p>")}
+    have = {i: (t, b) for i, t, b in sections} | extra
+    layout = [("Results", ("summary", "de", "explorer", "deseq2")),
+              ("Samples and quality", ("overview", "input", "metadata", "decisions", "rawqc", "trimming", "posttrim",
+                                       "alignment", "bamqc", "strand", "featurecounts", "counts", "stringtie")),
+              ("Methods and files", ("methods", "reference", "versions", "params", "repro", "errors"))]
+    order = [i for _, ids in layout for i in ids if i in have]
+    assert set(order) == set(have), set(have) ^ set(order)
+    nav = "".join(f"<h2>{esc(g)}</h2><ul>" + "".join(f"<li><a href='#{i}'>{esc(have[i][0])}</a></li>"
+                                                     for i in ids if i in have) + "</ul>" for g, ids in layout)
+    content = "".join(f"<section id='{i}' aria-labelledby='h-{i}'><h2 id='h-{i}'>{esc(have[i][0])}</h2>{have[i][1]}"
+                      "</section>" for i in order)
+    content = content.replace("<table", "<div class='scroll'><table").replace("</table>", "</table></div>")
+    content = content.replace("<div class='scroll'><table id='gene-table'></table></div>",
+                              "<table id='gene-table'></table>").replace("<th>", "<th scope='col'>")
+    data = report_parts.explorer_data(p, summ, report_parts.gene_names(ref.get("gtf"))) if summ else None
+    script = (f"<script type='application/json' id='gene-data'>{report_parts.embed(data)}</script>" if data else "") \
+        + f"<script>{report_parts.asset('report.js')}</script>"
     out = R / "final_pipeline_report.html"
-    out.write_text(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    write_text(out, f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>RNA-seq report: {esc(s['name'])}</title>
-<style>{CSS}</style></head><body><nav>{nav}</nav><main>
-<h1>Bulk RNA-seq analysis report</h1><p class="muted">{esc(s['name'])} · pipeline v{__version__}</p>
-{content}</main></body></html>""")
+<style>{report_parts.asset('report.css')}</style></head><body><a class='skip' href='#main'>Skip to the results</a>
+<nav aria-label='Contents'>{nav}<button type='button' id='look' class='js-only'></button></nav><main id='main'>
+<h1>{esc(s['name'])}: RNA-seq results</h1><p class="muted">Run {esc(getattr(ctx, 'run_id', None) or 'not recorded')} ·
+bulk-rnaseq-pipeline {__version__} · {datetime.now():%Y-%m-%d %H:%M}</p>
+{content}</main>{script}</body></html>
+""")
     return out
+
+
+def _summary(ctx, summ, pilot):
+    """The first thing a reader sees: what was compared, with how many samples, and what came out."""
+    p, cfg = ctx.project, ctx.cfg
+    ref, who = p.state.get("reference") or {}, report_parts.groups(p)
+    size = {}
+    for _, g, runs in who:
+        size.setdefault(g, []).append(len(runs))
+    pooled = any(n > 1 for v in size.values() for n in v)
+    out = ["<p class='banner'>PILOT MODE: these results come from a small part of the reads. They only show that the "
+           "analysis works.</p>" if pilot else ""]
+    for c in (summ.get("contrasts") or {}).values():
+        out.append(
+            f"<div class='answer'><p class='lead'><b>{esc(c['numerator'])} compared with {esc(c['denominator'])}:</b> "
+            f"{fint(c['significant'])} of {fint(c['genes_tested'])} tested genes differ. "
+            f"<span class='up'>{fint(c['up'])} are higher</span> and <span class='down'>{fint(c['down'])} are lower"
+            f"</span> in {esc(c['numerator'])}.</p>" + ("" if c["significant"] else
+            "<p>No gene met both limits. This does not show that the groups are the same: small changes, few replicates "
+            "or few reads can hide real differences.</p>") + "<p><a href='#de'>Tables and plots</a></p></div>")
+    out.append(kv_table([
+        ("Groups", esc(", ".join(f"{g}: {len(v)} biological samples" + (f" ({sum(v)} sequencing runs)" if pooled else "")
+                                 for g, v in size.items()))),
+        ("Organism and genome", esc(ref.get("label") if str(ref.get("organism") or "") in str(ref.get("label"))
+                                    else f"{ref.get('organism')} {ref.get('label')}")),
+        ("Reads", "a subset (pilot mode)" if pilot else "all"),
+        ("Counted as different", f"adjusted p-value below {cfg['alpha']} and a change of at least "
+                                 f"{2 ** float(cfg['log2fc_threshold']):.3g}-fold (log2 fold change "
+                                 f"{cfg['log2fc_threshold']})"),
+        ("Checks", "<span class='ok'>Passed.</span> Every step was checked again before this report was written: file "
+                   "contents, sample order, read totals and the DESeq2 results against the counts and groups."),
+    ]))
+    warn = [f"{s} was left out: {r.get('fail_reason') or 'not selected'}" for s, r in p.samples.items()
+            if s not in ctx.samples]
+    used = {s: p.samples[s] for s in ctx.samples}
+    warn += [f"{s}: {r['archive_difference']}" for s, r in used.items() if r.get("archive_difference")]
+    lite = [s for s, r in used.items() if (r.get("archive") or {}).get("simplified_quality")]
+    if lite:
+        warn.append(f"simplified base qualities (SRA Lite): {', '.join(lite)}; the quality plots say little about these reads")
+    fc = p.path("featurecounts", "featurecounts_stats.json")
+    low = {s: v for s, v in (json.loads(fc.read_text()) if fc.exists() else {}).items()
+           if s in used and v["assigned_pct"] < featurecounts.LOW_ASSIGNED_WARN}
+    if low:
+        why = "; or ".join(sorted({featurecounts.main_loss(v) for v in low.values()} - {""}))
+        warn.append(f"few reads could be counted for genes in: {', '.join(low)}. Main reason: {why}. See featureCounts below")
+    small = [g for g, v in size.items() if len(v) < 3]
+    if small:
+        warn.append(f"only {min(len(size[g]) for g in small)} biological samples in: {', '.join(small)}. Three or more "
+                    "per group give much more reliable results")
+    if (ref or {}).get("override_compatibility"):
+        warn.append("genome and annotation have different versions; this was accepted by the user and was not checked")
+    asked = str(cfg.get("lfc_shrinkage"))
+    warn += [f"{n}: fold changes for plots and ranking were shrunk by the method '{c['shrinkage']}', not '{asked}' as "
+             "chosen, because that was not possible for this comparison; the tests are not affected"
+             for n, c in (summ.get("contrasts") or {}).items() if c.get("shrinkage") and c["shrinkage"] != asked]
+    if warn:
+        out.append("<h3>Please note</h3><ul>" + "".join(f"<li>{esc(w)}</li>" for w in warn) + "</ul>")
+    return "".join(out)
 
 
 def _column_sums(path):
@@ -413,6 +531,23 @@ _ATTR_RE = re.compile(r"(?:href|src)='([^'#][^']*)'")
 _MARK_RE = re.compile(r"<span data-check='([^']+)'>([^<]*)</span>")
 
 
+def gene_list_problems(text, project, summary_file):
+    """The gene list inside the page must be exactly what the result tables say. Reports of versions before the gene
+    list existed have no such section; they stay valid."""
+    if "id='explorer'" not in text:
+        return []
+    try:
+        shown = report_parts.embedded(text)
+        summary = json.loads(summary_file.read_text()) if summary_file.exists() else None
+        if (shown is None) != (summary is None):
+            return ["the gene list of the report is missing or does not belong here"]
+        if shown is not None and {**shown, "symbols": {}} != {**report_parts.explorer_data(project, summary), "symbols": {}}:
+            return ["the gene list inside the report differs from the result tables"]
+    except (ValueError, KeyError, OSError) as e:
+        return [f"the gene list of the report cannot be checked: {e}"]
+    return []
+
+
 def validate(ctx, report=None):
     """Re-derive every marked number in the report from its source file. Returns a list of problems.
 
@@ -455,6 +590,7 @@ def validate(ctx, report=None):
             problems.append(f"report does not show '{key}'")
         elif marks[key] != want:
             problems.append(f"report shows {key} = {marks[key]}, but the files give {want}")
+    problems += gene_list_problems(text, p, summ_file)
     pilot = any(r.get("pilot_max_reads") for r in p.samples.values())
     if pilot != ("data-check='pilot'" in text):
         problems.append("pilot-mode banner " + ("missing" if pilot else "shown for a full-data run"))

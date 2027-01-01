@@ -47,7 +47,7 @@ version = { attr = "rnaseq_pipeline.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-rnaseq_pipeline = ["R/*.R", "config/*.yaml", "envs/*.yml"]
+rnaseq_pipeline = ["R/*.R", "config/*.yaml", "envs/*.yml", "envs/*.txt", "report/*.css", "report/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

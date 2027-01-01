@@ -1,4 +1,5 @@
 """Detection, reporting and (user-approved) installation of required software."""
+import os
 import re
 from pathlib import Path
 
@@ -36,6 +37,8 @@ TOOLS = [
      "Downloads references and ENA FASTQ files"),
 ]
 
+EXECUTABLES = {t[1] for t in TOOLS}
+
 # Tools whose current Bioconda builds are compiled for x86-64-v3 (AVX2/BMI2) and die with SIGILL on older CPUs,
 # and the newest version whose build does not use those instructions (checked by disassembling the binaries:
 # stringtie 3.0.0-3.0.3 all contain AVX2/BMI2 instructions; 2.2.1 and 2.2.3 contain none).
@@ -53,6 +56,7 @@ R_PACKAGES = [
     ("readr", "r-readr", True, "Table I/O"),
     ("RColorBrewer", "r-rcolorbrewer", True, "Colour palettes"),
     ("ggrepel", "r-ggrepel", True, "Non-overlapping plot labels"),
+    ("scales", "r-scales", True, "Colours of the sample groups"),
     ("jsonlite", "r-jsonlite", True, "Reads the parameter file passed from Python"),
 ]
 
@@ -117,20 +121,28 @@ def detect_r(rscript):
     out = runner.tool_output([rscript, "--version"])
     rv = parse_version(out, "R")
     code = ("pk <- c(%s); for (p in pk) { v <- tryCatch(as.character(packageVersion(p)), error=function(e) 'NA'); "
-            "cat(p, v, '\\n') }" % ",".join(f"'{p}'" for p, *_ in R_PACKAGES))
+            "cat(p, v, if (v == 'NA') '-' else dirname(find.package(p)), '\\n') }; "
+            "cat('.Library', R.home('library'), '\\n')" % ",".join(f"'{p}'" for p, *_ in R_PACKAGES))
     res = runner.tool_output([rscript, "-e", code], timeout=180) or ""
-    found = {}
+    found, where, own = {}, {}, None
     for line in res.splitlines():
-        parts = line.split()
-        if len(parts) == 2:
+        parts = line.split(maxsplit=2)
+        if parts and parts[0] == ".Library":
+            own = line.split(maxsplit=1)[1].strip()
+        elif len(parts) == 3:
             found[parts[0]] = None if parts[1] == "NA" else parts[1]
+            where[parts[0]] = parts[2].strip()
     pkgs = []
     for p, c, r, d in R_PACKAGES:
         v = found.get(p)
         pkgs.append({"package": p, "conda": c, "required": r, "purpose": d, "version": v,
                      "status": "AVAILABLE" if v else ("MISSING" if r else "OPTIONAL")})
     status = "AVAILABLE" if rv and vtuple(rv) >= (4, 0) else ("OUTDATED" if rv else "INCOMPATIBLE")
-    return {"rscript": str(rscript), "version": rv, "status": status}, pkgs
+    # A package in a personal library (R_LIBS_USER, ~/R/...) is loaded instead of the one installed with this R
+    shadowed = {p: where[p] for p, v in found.items()
+                if v and own and os.path.realpath(where[p]) != os.path.realpath(own)
+                and os.path.isdir(os.path.join(own, p))}
+    return {"rscript": str(rscript), "version": rv, "status": status, "shadowed": shadowed}, pkgs
 
 
 def report(tools, r_info, r_pkgs):
@@ -152,6 +164,26 @@ def report(tools, r_info, r_pkgs):
     for s in ("AVAILABLE", "MISSING", "OUTDATED", "INCOMPATIBLE", "OPTIONAL"):
         print(f"  {s:<13} {', '.join(groups.get(s, [])) or '-'}")
     return groups
+
+
+def conflicts(r_info=None):
+    """Situations in which the program or package that runs may not be the one the user expects."""
+    out = []
+    for key, exe, vcmd, *_ in (t for t in TOOLS if t[0] not in ("curl", "pigz")):    # every Linux has its own curl
+        seen = {}
+        for d in runner.child_env()["PATH"].split(os.pathsep):
+            f = os.path.join(d or ".", exe)
+            if os.path.isfile(f) and os.access(f, os.X_OK):
+                seen.setdefault(os.path.realpath(f), f)
+        if len(seen) > 1:
+            versions = {f: parse_version(runner.tool_run([f, *vcmd])[1], key) for f in seen.values()}
+            if len(set(versions.values())) > 1:
+                used = next(iter(versions))
+                out.append(f"{exe}: {versions[used]} is used ({used}); also installed: "
+                           + ", ".join(f"{v or 'unknown'} ({f})" for f, v in versions.items() if f != used))
+    for p, folder in ((r_info or {}).get("shadowed") or {}).items():
+        out.append(f"R package {p} is loaded from {folder} instead of the library installed with R")
+    return out
 
 
 def blocking(tools, r_info, r_pkgs, need_r=True):
@@ -198,6 +230,22 @@ def cpu_fix_command(envs, tool):
     exe = envs.conda_bin()
     name = Path(str(exe)).name if exe else "mamba"
     return f'{name} install -n {envs.names[tool["env"]]} -c conda-forge -c bioconda "{tool["install_spec"]}"'
+
+
+_versions = {}
+
+
+def version_of(exe):
+    """Version of an installed tool (asked once per installed file), or None if it is absent or does not run."""
+    path = runner.which(exe)
+    if path is None:
+        return None
+    real = Path(path).resolve()
+    key = (exe, str(real), real.stat().st_mtime_ns)
+    if key not in _versions:
+        row = next(iter(detect_tools(only={exe})), None)
+        _versions[key] = row["version"] if row else None
+    return _versions[key]
 
 
 def tool_versions_map(tools):

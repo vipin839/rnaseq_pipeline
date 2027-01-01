@@ -28,11 +28,14 @@ def test_new_project_never_stores_credentials(tmp_path):
     assert KEY not in text and "someone@example.org" not in text
 
 
-def test_old_project_is_cleaned_on_open(tmp_path):
+def test_old_project_is_cleaned_when_work_starts(tmp_path):
     p = Project.create("old", tmp_path)
     C.save_yaml(cfg_with_key(), p.config_path)          # simulate a project written by an older version
     assert KEY in p.config_path.read_text()
-    Project.open(p.root)
+    p = Project.open(p.root)                             # reading a project never changes it
+    assert KEY in p.config_path.read_text()
+    p.lock()
+    p.unlock()
     assert KEY not in p.config_path.read_text()
 
 

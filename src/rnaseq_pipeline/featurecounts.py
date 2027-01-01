@@ -1,4 +1,5 @@
 """featureCounts gene-level counting and output validation."""
+import math
 import os
 from pathlib import Path
 
@@ -80,6 +81,8 @@ def parse(txt_path, bams):
                     x = float(v)
                 except ValueError:
                     raise PipelineError(f"non-numeric count {v!r} (gene {gid})", stage="featurecounts") from None
+                if not math.isfinite(x):
+                    raise PipelineError(f"non-finite count for {gid}", stage="featurecounts")
                 if x < 0:
                     raise PipelineError(f"negative count for {gid}", stage="featurecounts")
                 counts[b].append(x)
@@ -118,19 +121,56 @@ def reconcile(stats, input_fragments, alignment_rows):
     return errors, warns
 
 
+def add_input_share(stats, input_fragments):
+    """The share of the reads (or read pairs) that were counted. 'assigned_pct' is the share of alignment records, where
+    a read with several places is found several times; it is what featureCounts and MultiQC show."""
+    for sid, v in stats.items():
+        n = input_fragments.get(sid)
+        if n:
+            v["input"], v["assigned_input_pct"] = n, round(100 * v["assigned"] / n, 2)
+    return stats
+
+
+_LOSS = {"MultiMapping": "they fit several places equally well (repeats, very often ribosomal RNA) and are not counted",
+         "NoFeatures": "outside the annotated genes (wrong strandedness, another annotation, or DNA in the sample)",
+         "Ambiguity": "they overlap several genes (genes on both strands, unstranded library)",
+         "Unmapped": "they do not align to this genome"}
+
+
+def main_loss(v):
+    """The largest reason why reads of one sample were not counted, in plain words ('' if none)."""
+    lost = {k[11:]: n for k, n in v.items() if k.startswith("Unassigned_") and n}
+    k = max(lost, key=lost.get, default="")
+    return _LOSS.get(k, k)
+
+
 def parse_summary(sum_path, bams, samples):
+    expected = [Path(b).name for b in bams]
+    if (not expected or len(samples) != len(expected) or len(set(samples)) != len(samples)
+            or len(set(expected)) != len(expected)):
+        raise PipelineError("ambiguous BAM to sample mapping", stage="featurecounts")
     rows = {}
     with open(sum_path) as f:
         head = f.readline().rstrip("\n").split("\t")
-        for line in f:
+        # A project move can change the parent directory but must preserve the unique ordered BAM names.
+        if head[0] != "Status" or [Path(x).name for x in head[1:]] != expected:
+            raise PipelineError("featureCounts summary columns differ from the BAM list/order", stage="featurecounts")
+        for lineno, line in enumerate(f, 2):
             c = line.rstrip("\n").split("\t")
-            rows[c[0]] = [int(x) for x in c[1:]]
-    if len(head) - 1 != len(bams):
-        raise PipelineError("featureCounts summary sample columns mismatch", stage="featurecounts")
+            label = c[0]
+            if (not label or label in rows or len(c) != len(head)
+                    or not all(v.isascii() and v.isdecimal() for v in c[1:])):
+                raise PipelineError(f"invalid or duplicate featureCounts summary row {lineno}", stage="featurecounts")
+            try:
+                rows[label] = [int(x) for x in c[1:]]
+            except ValueError as e:
+                raise PipelineError(f"invalid summary count at line {lineno}", stage="featurecounts") from e
+    if "Assigned" not in rows:
+        raise PipelineError("featureCounts summary lacks Assigned", stage="featurecounts")
     out = {}
     for i, sid in enumerate(samples):
         total = sum(v[i] for v in rows.values())
-        assigned = rows.get("Assigned", [0] * len(samples))[i]
+        assigned = rows["Assigned"][i]
         out[sid] = {"assigned": assigned, "total": total,
                     "assigned_pct": round(100 * assigned / total, 2) if total else 0.0,
                     **{k: v[i] for k, v in rows.items() if v[i]}}

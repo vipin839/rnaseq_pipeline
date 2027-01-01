@@ -6,7 +6,7 @@
 #   ~/.config/rnaseq-pipeline/config.yaml     (loaded automatically), or
 #   any YAML file passed with --config FILE   (overrides the above).
 # A project gets its own copy at <project>/config/project_config.yaml;
-# edit that copy (or use menu 7 "Pipeline Configuration").
+# edit that copy (or use main menu 7, "Settings").
 # Each run saves the exact final configuration to
 # <project>/config/config_used_<timestamp>.yaml.
 # =====================================================================

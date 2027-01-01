@@ -1,0 +1,9 @@
+name: Question or suggestion
+description: Something is unclear, or you miss something
+body:
+  - type: textarea
+    id: text
+    attributes:
+      label: What do you want to do, and what is missing or unclear?
+    validations:
+      required: true

@@ -73,6 +73,30 @@ def test_invalid_config_values(key, val):
     assert C.validate(cfg, 8), f"{key}={val} should be rejected"
 
 
+def test_reads_that_are_only_adapter_are_not_called_abundant_transcripts(monkeypatch):
+    """Empty fragments: FastQC names them in 'Overrepresented sequences', while its adapter curve stays near zero."""
+    from rnaseq_pipeline import quality_assessment as qa
+
+    def judge(*rows):
+        data = "\n".join([">>Basic Statistics\tpass", "Total Sequences\t1000000", "%GC\t41", ">>END_MODULE",
+                          ">>Adapter Content\tpass", "#Position\tIllumina Universal Adapter", "1\t0.2", ">>END_MODULE",
+                          ">>Overrepresented sequences\tfail", "#Sequence\tCount\tPercentage\tPossible Source",
+                          *("\t".join(r) for r in rows), ">>END_MODULE"])
+        monkeypatch.setattr(qa.qc_manager, "read_fastqc_zip", lambda p: ("", data))
+        m = qa.metrics_from_fastqc("x.zip")
+        r = qa.assess({"s": {"R1": m}}, C.load()["quality_gate"], False)["s"]
+        return m, r["status"], " ".join(r["reasons"])
+    adapter = ("GATCGGAAGAGC", "24000", "2.40", "TruSeq Adapter, Index 19 (97% over 38bp)")
+    m, status, why = judge(adapter, ("GATCGGAAGAGG", "2000", "0.20", "Illumina PCR Primer Index 1 (95% over 24bp)"))
+    assert m["adapter_reads_percent"] == 2.6 and status == "REVIEW"
+    assert "2.60% of the reads are only adapter" in why and "TruSeq Adapter, Index 19" in why and "abundant" not in why
+    _, status, why = judge(("ACGTACGTACGT", "24000", "2.40", "No Hit"))
+    assert status == "REVIEW" and "abundant transcripts" in why and "adapter" not in why
+    _, status, why = judge(adapter, ("ACGTACGTACGT", "24000", "2.40", "No Hit"))
+    assert "only adapter" in why and "abundant transcripts" in why
+    assert judge(("GATCGGAAGAGC", "4000", "0.40", "TruSeq Adapter, Index 19 (97% over 38bp)"))[1] == "PASS"
+
+
 # ---------------- sample detection / metadata parsing ----------------
 def test_pairing(tmp_path):
     for n in ["A_R1.fastq.gz", "A_R2.fastq.gz", "B_S2_L001_R1_001.fastq.gz", "B_S2_L001_R2_001.fastq.gz",
@@ -142,6 +166,14 @@ def test_design_valid():
 def test_design_requires_replicates():
     t = table({"a": ("C",), "b": ("C",), "c": ("T",)})
     assert any("replicates" in p for p in design.validate(t, "~ condition", "C", [("T", "C")]))
+
+
+def test_comparisons_that_would_share_a_folder_are_refused():
+    t = table({f"{level}{i}": (level,) for level in ("a", "b_vs_c", "a_vs_b", "c") for i in (1, 2)})
+    probs = design.validate(t, "~ condition", "c", [("a", "b_vs_c"), ("a_vs_b", "c")])
+    assert probs == ["two comparisons would share the result folder 'condition_a_vs_b_vs_c'; remove one or rename a group"]
+    assert design.validate(t, "~ condition", "c", [("a", "c"), ("a", "c")])
+    assert not design.validate(t, "~ condition", "c", [("a", "c"), ("c", "a")])
 
 
 def test_design_confounded_batch():
@@ -487,23 +519,19 @@ def test_threshold_sets_detect_wrong_regulation_label():
 
 
 # ---------------- F9: file fingerprints for the manifest ----------------
-def test_fingerprint_small_and_large(tmp_path):
-    small = tmp_path / "s.bin"
-    small.write_bytes(b"x" * 1000)
-    fp = checkpoint.fingerprint(small)
-    assert fp["size"] == 1000 and len(fp["sha256"]) == 64
-    big = tmp_path / "b.bin"
+def test_fingerprint_is_always_a_full_checksum(tmp_path):
+    from rnaseq_pipeline import checkpoint
+    big = tmp_path / "big.bin"
     with open(big, "wb") as f:
-        f.truncate(checkpoint.HASH_LIMIT + 5 * 1024 * 1024)
+        f.truncate(60 * 1024 * 1024)
     a = checkpoint.fingerprint(big)
-    assert "quick_sha256" in a and "sha256" not in a
-    with open(big, "r+b") as f:  # change the last byte: quick fingerprint must change
-        f.seek(-1, 2)
-        f.write(b"1")
-    assert checkpoint.fingerprint(big)["quick_sha256"] != a["quick_sha256"]
+    with open(big, "r+b") as f:
+        f.seek(30 * 1024 * 1024)
+        f.write(b"X")
+    b = checkpoint.fingerprint(big)
+    assert a["size"] == b["size"] and len(a["sha256"]) == 64 and a["sha256"] != b["sha256"]
 
 
-# ---------------- F11 / F14 / F10 ----------------
 def test_mixed_organisms_refused(tmp_path):
     p = Project.create("orgs", tmp_path)
     runs = [{"run_accession": "SRR0000001", "library_layout": "PAIRED", "scientific_name": "Homo sapiens"},

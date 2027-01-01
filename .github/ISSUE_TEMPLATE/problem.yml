@@ -1,0 +1,37 @@
+name: Problem or wrong result
+description: Something failed, or a result looks wrong
+body:
+  - type: markdown
+    attributes:
+      value: "Issues are public. Please leave out access keys, email addresses, folder names and unpublished results."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`rnaseq-pipeline --version`"
+    validations:
+      required: true
+  - type: input
+    id: step
+    attributes:
+      label: Step
+      description: The step that was running, for example STEP 7 ALIGNMENT
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows with WSL2, Ubuntu, Another Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: "The message on the screen, and the output of `rnaseq-pipeline --check`"
+      render: text

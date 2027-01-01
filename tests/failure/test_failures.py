@@ -1,6 +1,7 @@
 """Intentional-failure tests: the pipeline must stop, explain, log, and never accept broken outputs."""
 import json
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -48,10 +49,10 @@ def test_no_shell_expansion(tmp_path):
 
 
 def test_timeout_kills_command(tmp_path):
-    t0 = time.time()
+    t0 = time.monotonic()
     with pytest.raises(PipelineError, match="timed out"):
         runner.run(["sleep", "30"], stage="t", timeout=1)
-    assert time.time() - t0 < 15
+    assert time.monotonic() - t0 < 15
 
 
 def test_interrupted_command_is_terminated(tmp_path):
@@ -64,10 +65,10 @@ def test_interrupted_command_is_terminated(tmp_path):
         os.kill(os.getpid(), signal.SIGINT)  # what the terminal sends on Ctrl-C
 
     threading.Thread(target=interrupt, daemon=True).start()
-    t0 = time.time()
+    t0 = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         runner.run(["sleep", "30.4917"], stage="t")    # a duration no other process on the machine uses
-    assert time.time() - t0 < 15
+    assert time.monotonic() - t0 < 15
     assert subprocess.run(["pgrep", "-f", r"^sleep 30\.4917$"], capture_output=True).returncode != 0
 
 
@@ -161,7 +162,7 @@ from rnaseq_pipeline import install_signal_handlers, runner, logger, Terminated
 logger.attach_project({logs!r})
 install_signal_handlers()
 try:
-    runner.run_pipeline([["sleep", "300.4917"], ["cat"]], stage="t", stdout_file={out!r})
+    runner.run_pipeline([["sleep", "{seconds}"], ["cat"]], stage="t", stdout_file={out!r})
 except Terminated as e:
     print("TERMINATED", e.signame, flush=True)
     sys.exit(143)
@@ -174,17 +175,19 @@ def test_termination_signal_stops_child_processes(tmp_path, signame):
     import signal
     import sys
     from conftest import ROOT
-    code = _SIGNAL_CHILD.format(src=str(ROOT / "src"), logs=str(tmp_path / "logs"), out=str(tmp_path / "o.txt"))
+    seconds = {"SIGTERM": "300.4917", "SIGHUP": "300.4918"}[signame]     # each case looks for its own child process
+    child = ["pgrep", "-f", rf"^sleep {re.escape(seconds)}$"]
+    code = _SIGNAL_CHILD.format(seconds=seconds, src=str(ROOT / "src"), logs=str(tmp_path / "logs"), out=str(tmp_path / "o.txt"))
     proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
-    deadline = time.time() + 10
-    while time.time() < deadline and subprocess.run(["pgrep", "-f", r"^sleep 300\.4917$"], capture_output=True).returncode:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and subprocess.run(child, capture_output=True).returncode:
         time.sleep(0.1)
-    assert subprocess.run(["pgrep", "-f", r"^sleep 300\.4917$"], capture_output=True).returncode == 0, "child never started"
+    assert subprocess.run(child, capture_output=True).returncode == 0, "child never started"
     proc.send_signal(getattr(signal, signame))
     out, _ = proc.communicate(timeout=20)
     assert proc.returncode == 143 and f"TERMINATED {signame}" in out
     time.sleep(0.5)
-    assert subprocess.run(["pgrep", "-f", r"^sleep 300\.4917$"], capture_output=True).returncode != 0, "orphaned child"
+    assert subprocess.run(child, capture_output=True).returncode != 0, "orphaned child"
     rec = (tmp_path / "logs" / "commands.jsonl").read_text()
     assert '"interrupted"' in rec
 
@@ -205,10 +208,10 @@ def test_fastq_validation_pool_stops_on_interrupt(tmp_path):
                 fh.write(block)
         jobs.append((f"s{i}", str(f), None, "ACGTNacgtn.", 33))
     threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
-    t0 = time.time()
+    t0 = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         FV.validate_many(jobs, workers=2)
-    assert time.time() - t0 < 5, "validation workers were not terminated promptly"
+    assert time.monotonic() - t0 < 5, "validation workers were not terminated promptly"
     assert not multiprocessing.active_children()
 
 
@@ -251,7 +254,7 @@ def test_index_build_crash_handling(tmp_path, monkeypatch, mode, calls, expect):
             R.build_index(*args)
         assert expect in str(e.value)
         assert not paths.index_dir.exists()          # nothing partial is ever put in place
-    lines = log.read_text().splitlines()
+    lines = [x for x in log.read_text().splitlines() if x != "--version"]     # builds, not version queries
     assert len(lines) == calls, lines
     if calls == 2:
         assert lines[0].startswith("-p 4") and lines[1].startswith("-p 1")
@@ -267,9 +270,9 @@ def test_interrupted_informational_command_leaves_no_orphans():
         os.kill(os.getpid(), signal.SIGINT)
     for fn in (runner.tool_output, runner.tool_run):
         threading.Thread(target=interrupt, daemon=True).start()
-        t0 = time.time()
+        t0 = time.monotonic()
         with pytest.raises(KeyboardInterrupt):
             fn(["sh", "-c", "sleep 30.4919; true"], timeout=60)      # the wrapper's child is the real work
-        assert time.time() - t0 < 15
+        assert time.monotonic() - t0 < 15
         time.sleep(0.3)
         assert subprocess.run(["pgrep", "-f", r"^sleep 30\.4919$"], capture_output=True).returncode != 0, fn.__name__

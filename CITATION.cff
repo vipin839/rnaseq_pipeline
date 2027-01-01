@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it, and the programs it runs (listed with their references in every report)."
+type: software
+title: "bulk-rnaseq-pipeline: an interactive, validated and resumable bulk RNA-seq pipeline"
+version: 1.2.0
+license: MIT
+authors:
+  - name: "Vipin"
+    website: "https://github.com/vipin839"
+repository-code: "https://github.com/vipin839/rnaseq_pipeline"
+url: "https://pypi.org/project/bulk-rnaseq-pipeline/"
+keywords:
+  - RNA-seq
+  - differential expression
+  - reproducibility

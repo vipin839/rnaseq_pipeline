@@ -4,15 +4,20 @@ Each stage follows START -> VALIDATION (inputs) -> EXECUTION -> POST-VALIDATION 
 A checkpoint is written only after post-validation succeeds.
 """
 import csv
+import errno
 import json
 import os
+import shutil
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 from . import (PipelineError, Terminated, UserAbort, alignment, bam_manager, count_matrix, data_manager, dependency_manager, design,
-               ena_manager, fastq_validator, featurecounts, qc_manager, quality_assessment, r_bridge,
+               ena_manager, fastq_validator, featurecounts, net, qc_manager, quality_assessment, r_bridge,
                reference_manager, runner, sra_manager, storage, strandedness, stringtie, trimming, ui)
 from . import config as C
 from .checkpoint import Checkpoints
+from .evidence import SampleEvidence, digest, write_json, write_text
 
 
 class Context:
@@ -24,6 +29,8 @@ class Context:
         self.dry_run = dry_run
         self.auto = auto
         self.cp = Checkpoints(project)
+        self.refetch = set()  # samples whose reads must be downloaded again
+        self.force = set()    # stages the user explicitly asked to run again (nothing of them is reused)
         self.threads = C.resolve_threads(cfg, sysinfo["cpu_cores"])
         self.mem_gb = C.resolve_memory_gb(cfg, sysinfo["ram_total_gb"])
 
@@ -39,7 +46,7 @@ class Context:
     def ref(self):
         r = self.project.state.get("reference")
         if not r:
-            raise PipelineError("no reference selected", remedy="use 'Manage Reference Databases' first")
+            raise PipelineError("no reference selected", remedy="choose one: main menu 5, or project menu 6")
         return r
 
 
@@ -58,7 +65,8 @@ def _fail_samples(ctx, stage, failures):
     if len(remaining) < 2 or ctx.dry_run:
         raise PipelineError(f"{stage}: too few valid samples remain ({len(remaining)})", stage=stage)
     if not ui.ask_yes_no(f"Continue with the remaining {len(remaining)} sample(s)? (failed samples are "
-                         "excluded from all downstream steps; their files are kept)", default=False):
+                         "excluded from all downstream steps; their files are kept)", default=False,
+                         key="samples.continue_after_failures", extra={"stage": stage, "failed": failures}):
         raise PipelineError(f"{stage}: stopped by user after sample failures", stage=stage,
                             remedy="fix the failed samples, use 'Samples' menu to re-include them, and resume")
 
@@ -71,21 +79,24 @@ def _validation_cache(ctx):
         return p, {}
 
 
-def _file_key(path):
-    st = Path(path).stat()
-    return f"{Path(path).resolve()}|{st.st_size}|{st.st_mtime_ns}"
+def validation_key(sid, r1, r2, fv):
+    """Identity of a validation result: the policy and the full content of every mate, in order."""
+    files = [r1] + ([r2] if r2 else [])
+    if any(not Path(f).is_file() for f in files):
+        return None
+    return json.dumps(["v2", sid, fv["quality_offset"], fv["allowed_bases"], [digest(f) for f in files]])
 
 
 def validate_fastqs(ctx, pairs, report_path, stage, expected=None):
-    """pairs: {sid: (r1, r2)}. Streams every file; uses a cache keyed by path/size/mtime to avoid
-    re-reading unchanged files after an interruption. Returns rows; raises nothing (caller decides)."""
+    """pairs: {sid: (r1, r2)}. Streams every file; a cache keyed by validation policy and file content avoids
+    parsing unchanged files again after an interruption. Returns rows; raises nothing (caller decides)."""
     cache_path, cache = _validation_cache(ctx)
     fv = ctx.cfg["fastq_validation"]
     jobs, rows_by = [], {}
     for sid, (r1, r2) in pairs.items():
-        key = "|".join(_file_key(p) for p in (r1, r2) if p and Path(p).exists())
+        key = validation_key(sid, r1, r2, fv)
         if key and key in cache and all(r["status"] != "FAILED" for r in cache[key]):
-            rows_by[sid] = cache[key]
+            rows_by[sid] = [dict(r, file=str(f)) if "file" in r else r for r, f in zip(cache[key], (r1, r2))]
             continue
         jobs.append((sid, str(r1), str(r2) if r2 else None, fv["allowed_bases"], fv["quality_offset"]))
     if pairs and len(jobs) < len(pairs):
@@ -107,9 +118,9 @@ def validate_fastqs(ctx, pairs, report_path, stage, expected=None):
                 rows_by.setdefault(r["sample"], []).append(r)
         for sid, (r1, r2) in pairs.items():
             if sid in rows_by and all(r["status"] != "FAILED" for r in rows_by[sid]):
-                key = "|".join(_file_key(p) for p in (r1, r2) if p)
+                key = validation_key(sid, r1, r2, fv)
                 cache[key] = rows_by[sid]
-        cache_path.write_text(json.dumps(cache, indent=1))
+        write_text(cache_path, json.dumps(cache, indent=1))
     elif jobs:
         ui.status("DRY-RUN", f"would stream-validate {len(jobs)} sample(s)")
         return []
@@ -121,7 +132,8 @@ def validate_fastqs(ctx, pairs, report_path, stage, expected=None):
                 r.update(status="FAILED", problem="read count mismatch",
                          reason=f"{r['reads']} reads, expected {exp} (from fastp report)",
                          recommended_action="re-run trimming")
-    fastq_validator.write_report(rows, report_path)
+    # paths inside the project are relative, so a moved project gives the same report
+    fastq_validator.write_report([dict(r, file=ctx.project.rel(r["file"])) if r.get("file") else r for r in rows], report_path)
     return rows
 
 
@@ -172,14 +184,120 @@ class Stage:
     def revalidate(self, ctx, data):
         return []
 
+    rerun_note = "re-run requested: nothing of the earlier result is reused"
 
-def _set_aside_partial_pair(project, acc):
+    def forget_evidence(self, ctx):
+        """A forced re-run must not find anything to reuse."""
+
+    cohort = False    # True: the result combines all samples, so it belongs to one exact, ordered sample list
+
+
+def set_aside(project, paths, why):
+    """Move results that no longer describe the project out of the result folders (nothing is deleted)."""
+    paths = [Path(x) for x in paths if Path(x).exists() or Path(x).is_symlink()]
+    if not paths:
+        return None
+    dest = project.path("superseded", f"{datetime.now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
+    for x in paths:
+        target = dest / project.rel(x)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(x, target)
+    ui.info(f"{why}: earlier files kept in {project.rel(dest)}")
+    return dest
+
+
+def _set_aside_partial_pair(project, acc, directory=None):
     """Before switching archive for a run, move any mate file already fetched from the other archive aside so
     both mates always come from the same source (never overwritten, never mixed)."""
-    for f in project.path("data", "fastq").glob(f"{acc}*.fastq.gz"):
+    directory = directory or project.path("data", "fastq")
+    for suffix in (".fastq.gz", "_1.fastq.gz", "_2.fastq.gz"):
+        f = directory / (acc + suffix)
+        if not f.exists():
+            continue
         target = f.with_name(f.name + ".other_archive")
+        while target.exists():
+            target = target.with_name(target.name + ".old")
         os.replace(f, target)
         ui.info(f"kept {f.name} aside as {target.name} (mates must come from one archive)")
+
+
+def _depth(ctx):
+    return int(ctx.cfg["download"].get("max_reads") or 0)
+
+
+def download_request(ctx, sid):
+    """What a downloaded file set answers: which run, from which archive, how it is laid out and how many reads."""
+    rec = ctx.project.samples[sid]
+    return {"accession": rec.get("accession"), "provider": rec.get("source"), "layout": rec.get("layout"),
+            "max_reads": _depth(ctx),
+            "provider_md5": [f[1] for f in (rec.get("download") or {}).get("files", [])]
+            if rec.get("source") == "ena" else []}
+
+
+def needs_download(ctx, sid):
+    """True if the sample's reads are absent or belong to another request (contents are checked by the checkpoint)."""
+    rec = ctx.project.samples[sid]
+    if rec.get("source") == "local":
+        return False
+    if sid in ctx.refetch or int(rec.get("pilot_max_reads") or 0) != _depth(ctx):
+        return True
+    mates = ["r1", "r2"] if rec.get("layout") == "PAIRED" else ["r1"]
+    if any(not rec.get(k) or not ctx.project.abs(rec[k]).is_file() for k in mates):
+        return True
+    old = SampleEvidence(ctx.project, "download").read(sid)
+    return bool(old and old["request"] != json.loads(json.dumps(download_request(ctx, sid))))
+
+
+def _run_files(folder, acc):
+    return [folder / (acc + suffix) for suffix in (".fastq.gz", "_1.fastq.gz", "_2.fastq.gz")
+            if (folder / (acc + suffix)).exists()]
+
+
+def _download_folder(ctx, sid):
+    """Folder for the present request. Each depth and archive has its own, so that reads of different requests can
+    never be mixed or relabelled; files there from the same, interrupted request are resumed."""
+    p, rec = ctx.project, ctx.project.samples[sid]
+    request, depth = download_request(ctx, sid), _depth(ctx)
+    folder = p.path("data", "fastq")
+    if depth or rec.get("r1") or rec.get("pilot_max_reads") or rec.get("redownload"):
+        folder = folder / f"{f'pilot-{depth}' if depth else 'full'}-{rec['source']}"
+    if ctx.dry_run:
+        return folder
+    folder.mkdir(parents=True, exist_ok=True)
+    if rec.get("pending_download") != request:
+        # complete ENA files are checked against the published MD5 by the download itself, so they may stay
+        if rec.get("r1") or depth or rec["source"] != "ena" or not all(request["provider_md5"] or [None]):
+            set_aside(p, _run_files(folder, rec["accession"]), f"{sid}: files of another or unknown request")
+        rec["pending_download"] = request
+        rec["redownload"] = bool(rec.get("r1") or rec.get("redownload"))
+        p.save()
+    return folder
+
+
+def _fetch(ctx, sid):
+    p, rec = ctx.project, ctx.project.samples[sid]
+    folder = _download_folder(ctx, sid)
+    log = ctx.log("data", sid)
+    if rec["source"] == "sra":
+        archive = {}
+        files = sra_manager.download_run(rec["accession"], p.path("data", "raw"), folder, p.path("temp"), ctx.threads,
+                                         rec["layout"] == "PAIRED", max_reads=_depth(ctx), log_file=log, record=archive)
+        if archive:
+            rec["archive"] = archive
+        return files
+    run = {"run_accession": rec["accession"], "library_layout": rec["layout"],
+           "_files": [tuple(f) for f in rec["download"]["files"]]}
+    try:
+        return ena_manager.download_run(run, folder, max_reads=_depth(ctx), log_file=log,
+                                        retries=int(ctx.cfg["download"].get("retries", 3)))
+    except PipelineError as ena_err:
+        if runner.which("fasterq-dump") is None or runner.which("fastq-dump") is None:
+            raise
+        ui.warn(f"{sid}: ENA download failed ({ena_err}); the same run is mirrored at NCBI SRA — trying the SRA route")
+        _set_aside_partial_pair(p, rec["accession"], folder)
+        rec["source"] = "sra"
+        p.save()
+        return _fetch(ctx, sid)
 
 
 class DataStage(Stage):
@@ -190,12 +308,12 @@ class DataStage(Stage):
 
     def required_tools(self, ctx):
         srcs = {ctx.project.samples[x].get("source") for x in ctx.samples
-                if not ctx.project.samples[x].get("r1")}
+                if needs_download(ctx, x)}
         return (("curl",) if "ena" in srcs else ()) + (
             ("prefetch", "vdb-validate", "fasterq-dump", "fastq-dump") if srcs & {"sra", "ena"} else ())
     def overview(self, ctx):
         src = ctx.project.state.get("data_source")
-        pending = [s for s in ctx.samples if not ctx.project.samples[s].get("r1")]
+        pending = [s for s in ctx.samples if needs_download(ctx, s)]
         return [("Source", src), ("Samples", len(ctx.samples)), ("To download", len(pending)),
                 ("Read type", ctx.project.state.get("read_type")),
                 ("Pilot subset", f"first {ctx.cfg['download']['max_reads']:,} reads (TEST ONLY)"
@@ -220,17 +338,33 @@ class DataStage(Stage):
         return []
 
     def estimate_gb(self, ctx):
-        return storage.estimate(ctx.project, self.key, ctx.samples)
+        return storage.estimate(ctx.project, self.key, [s for s in ctx.samples if needs_download(ctx, s)],
+                                download_limit=int(ctx.cfg["download"].get("max_reads") or 0))
+
+    def revalidate(self, ctx, data):
+        return [f"{s}: download depth or mates changed" for s in ctx.samples if needs_download(ctx, s)]
 
     def execute(self, ctx):
         p = ctx.project
-        max_reads = int(ctx.cfg["download"].get("max_reads") or 0)
+        evidence = SampleEvidence(p, "download")
         failures = {}
         for sid in ctx.samples:
             rec = p.samples[sid]
             if rec["source"] == "local":
                 continue
-            if rec.get("r1") and p.abs(rec["r1"]).exists():
+            reads = [f for f in p.fastqs(sid, trimmed=False) if f] if rec.get("r1") else []
+            if not needs_download(ctx, sid) and not ctx.dry_run:
+                why = evidence.why_not(sid, download_request(ctx, sid), reads)
+                if why is None:
+                    continue
+                if evidence.read(sid) is None and self._matches_provider(rec, reads):
+                    # made by an older version, which kept no record of contents: the published checksum is checked
+                    # where there is one; the depth is the one that version recorded
+                    evidence.record(sid, download_request(ctx, sid), reads, extra={"adopted": True})
+                    continue
+                ui.warn(f"{sid}: downloaded reads cannot be used again ({why}); downloading them again")
+                rec["redownload"] = True
+            elif not needs_download(ctx, sid):
                 continue
             try:
                 files = (rec.get("download") or {}).get("files") or []
@@ -241,36 +375,18 @@ class DataStage(Stage):
                     ui.info(f"{sid}: ENA {why}; using the NCBI SRA route (fasterq-dump splits the reads itself)")
                     rec["source"] = "sra"
                     p.save()
-                if rec["source"] == "sra":
-                    r1, r2 = sra_manager.download_run(rec["accession"], p.path("data", "raw"), p.path("data", "fastq"),
-                                                      p.path("temp"), ctx.threads, rec["layout"] == "PAIRED",
-                                                      max_reads=max_reads, log_file=ctx.log("data", sid))
-                else:
-                    run = {"run_accession": rec["accession"], "library_layout": rec["layout"],
-                           "_files": [tuple(f) for f in rec["download"]["files"]]}
-                    try:
-                        r1, r2 = ena_manager.download_run(run, p.path("data", "fastq"), max_reads=max_reads,
-                                                          log_file=ctx.log("data", sid),
-                                                          retries=int(ctx.cfg["download"].get("retries", 3)))
-                    except PipelineError as ena_err:
-                        if runner.which("fasterq-dump") is None or runner.which("fastq-dump") is None:
-                            raise
-                        ui.warn(f"{sid}: ENA download failed ({ena_err}); the same run is mirrored at NCBI SRA — "
-                                "trying the SRA route")
-                        _set_aside_partial_pair(p, rec["accession"])
-                        rec["source"] = "sra"
-                        p.save()
-                        r1, r2 = sra_manager.download_run(rec["accession"], p.path("data", "raw"),
-                                                          p.path("data", "fastq"), p.path("temp"), ctx.threads,
-                                                          rec["layout"] == "PAIRED", max_reads=max_reads,
-                                                          log_file=ctx.log("data", sid))
+                r1, r2 = _fetch(ctx, sid)
                 if not ctx.dry_run:
                     rec["r1"] = p.rel(r1)
                     rec["r2"] = p.rel(r2) if r2 else None
-                    rec["pilot_max_reads"] = max_reads or None
-                    if rec["source"] == "ena" and not max_reads:
-                        rec["provider_md5"] = [f[1] for f in (rec.get("download") or {}).get("files", [])]
+                    rec["pilot_max_reads"] = _depth(ctx) or None
+                    for field in ("pending_download", "redownload", "provider_md5", "trimmed", "reads", "read_length"):
+                        rec.pop(field, None)
+                    if rec["source"] == "ena" and not _depth(ctx):
+                        rec["provider_md5"] = [f[1] for f in files]
                     p.save()
+                    evidence.record(sid, download_request(ctx, sid), [f for f in (r1, r2) if f])
+                    ctx.refetch.discard(sid)
                     ui.ok(f"{sid}: downloaded")
             except PipelineError as e:
                 failures[sid] = str(e) + (f" ({e.cause})" if e.cause else "")
@@ -284,7 +400,17 @@ class DataStage(Stage):
         missing = [str(o) for o in outs if not Path(o).exists()]
         if missing:
             raise PipelineError(f"FASTQ files missing after import: {missing[:3]}", stage=self.key)
-        return outs, {"samples": ctx.samples, "max_reads": max_reads}, {"files": len(outs)}
+        return outs, {"samples": ctx.samples, "max_reads": _depth(ctx)}, {"files": len(outs)}
+
+    @staticmethod
+    def _matches_provider(rec, reads):
+        """False if a published checksum exists and a file differs from it."""
+        md5s = rec.get("provider_md5") or []
+        return len(md5s) != len(reads) or not all(md5s) or all(net.md5(f) == m for f, m in zip(reads, md5s))
+
+    def forget_evidence(self, ctx):
+        SampleEvidence(ctx.project, "download").forget()
+        ctx.refetch = {s for s in ctx.samples if ctx.project.samples[s].get("source") != "local"}
 
 
 class FastqVerifyStage(Stage):
@@ -308,6 +434,7 @@ class FastqVerifyStage(Stage):
             _print_validation_failure(rows)
             ui.error("Samples that fail FASTQ validation cannot be aligned.")
         _fail_samples(ctx, self.key, failures)
+        self._refuse_copies(ctx, pairs)
         warn = [r for r in rows if r["status"] == "WARNING"]
         for r in warn:
             ui.warn(f"{r['sample']} {r['mate']}: {r['problem']} — {r['recommended_action']}")
@@ -315,13 +442,45 @@ class FastqVerifyStage(Stage):
             if r["sample"] in ctx.samples:
                 p.samples[r["sample"]].setdefault("reads", {})[r["mate"]] = r["reads"]
                 p.samples[r["sample"]]["read_length"] = r["max_length"]
+        self._compare_with_archive(p, ctx.samples)
         p.save()
         ui.ok(f"FASTQ validation passed for {len(ctx.samples)} sample(s); report: {p.rel(report)}")
         return [report], {"samples": ctx.samples}, {"files": len(rows)}
 
+    def _compare_with_archive(self, p, samples):
+        """A download that lost reads can still be well-formed. The archive states how many it holds; a difference may be
+        right (reads without a mate), so it is shown with its numbers and not decided here."""
+        for sid in samples:
+            rec = p.samples[sid]
+            rec.pop("archive_difference", None)
+            stated = str((rec.get("metadata") or {}).get("read_count") or "")
+            if rec.get("source") == "local" or rec.get("pilot_max_reads") or not stated.isdigit():
+                continue
+            got, what = rec["reads"]["R1"], "read pairs" if rec.get("r2") else "reads"
+            if got != int(stated):
+                lost = (rec.get("archive") or {}).get("reads_left_out")
+                rec["archive_difference"] = f"{got:,} {what}, but the archive states {int(stated):,}" + (
+                    f"; {lost:,} unpaired reads were left out" if lost else "")
+                ui.warn(f"{sid}: {rec['archive_difference']}")
+
+    def _refuse_copies(self, ctx, pairs):
+        """The same reads under two names would count as two replicates and make the statistics over-confident."""
+        by_content = {}
+        for sid in ctx.samples:
+            for mate, f in zip(("R1", "R2"), pairs[sid]):
+                if f:
+                    by_content.setdefault(digest(f), []).append(f"{sid} ({mate})")
+        copies = [" = ".join(x) for x in by_content.values() if len(x) > 1]
+        if copies:
+            raise PipelineError("the same reads are used more than once: " + "; ".join(copies[:5]), stage=self.key,
+                                cause="these FASTQ files have identical contents, so they are copies of one file and not "
+                                      "separate samples or mates",
+                                remedy="exclude the copy in the project's sample list, or make the project again with "
+                                       "the right files")
+
 
 class RawQCStage(Stage):
-    key, title, depends = "raw_qc_completed", "RAW READ QC (FastQC + MultiQC)", ("fastq_verified",)
+    key, title, depends = "raw_qc_completed", "RAW READ QC (FastQC + MultiQC)", ("data_acquired", "fastq_verified")
 
 
     def required_tools(self, ctx):
@@ -329,6 +488,9 @@ class RawQCStage(Stage):
     def overview(self, ctx):
         return [("Files", sum(2 if ctx.project.fastqs(s, trimmed=False)[1] else 1 for s in ctx.samples)),
                 ("Threads", ctx.threads)]
+
+    def forget_evidence(self, ctx):
+        SampleEvidence(ctx.project, "fastqc_raw").forget()
 
     def execute(self, ctx):
         return run_qc(ctx, self.key, trimmed=False)
@@ -348,15 +510,18 @@ def run_qc(ctx, stage, trimmed):
                 else:
                     expected[str(f)] = p.samples[sid].get("reads", {}).get(mate)
     fq_dir, mq_dir = p.path("qc", f"fastqc_{sub}"), p.path("qc", f"multiqc_{sub}")
-    qc_manager.run_fastqc(files, fq_dir, p.path("temp"), ctx.threads, ctx.log(stage), stage)
+    qc_manager.run_fastqc(files, fq_dir, p.path("temp"), ctx.threads, ctx.log(stage), stage,
+                          evidence=SampleEvidence(p, f"fastqc_{sub}"))
     if not ctx.dry_run:
         qc_manager.validate_fastqc(files, fq_dir, expected, stage)
-    inputs = [fq_dir] + ([p.path("qc", "fastp")] if trimmed else [])
-    qc_manager.run_multiqc(inputs, mq_dir, f"{p.name}: {sub} reads", ctx.log(stage), stage,
-                           expected_sources=[fq_dir / f"{qc_manager.fastqc_basename(f)}.zip" for f in files])
+    zips = [fq_dir / f"{qc_manager.fastqc_basename(f)}.zip" for f in files]
+    fastp = [p.path("qc", "fastp", f"{sid}.fastp.json") for sid in ctx.samples] if trimmed else []
+    # the files of the current samples only: a report must not show samples that are no longer part of the project
+    qc_manager.run_multiqc(zips + fastp, mq_dir, f"{p.name}: {sub} reads", ctx.log(stage), stage,
+                           expected_sources=zips)
     if ctx.dry_run:
         return [], {}, {}
-    return [fq_dir, mq_dir], {"samples": ctx.samples}, {"files": len(files)}
+    return zips + [z.with_suffix(".html") for z in zips] + [mq_dir], {"samples": ctx.samples}, {"files": len(files)}
 
 
 def assess_quality(ctx, trimmed):
@@ -395,7 +560,10 @@ def show_assessment(res):
 # What each finding means for bulk RNA-seq: technical problems that trimming fixes, versus patterns that are normal
 # for RNA-seq libraries (and are no reason to trim or drop a sample).
 _REVIEW_NOTES = [
-    ("adapter", "Adapter content: TECHNICAL — reads run into the adapter when the fragment is shorter than the read; "
+    ("only adapter", "Reads that are only adapter: TECHNICAL — pieces without RNA from the library preparation. Trimming "
+                     "removes them; without trimming they stay unaligned and lower the alignment rate by about their "
+                     "share. Gene counts change very little either way."),
+    ("adapter co", "Adapter content: TECHNICAL — reads run into the adapter when the fragment is shorter than the read; "
                 "adapter bases do not align. Trimming removes them."),
     ("tail", "Low-quality read ends: TECHNICAL — error-prone 3' bases lower alignment; trimming removes them."),
     ("lower quartile", "Per-base lower quartile: TECHNICAL if it drops only at the ends (trimming helps); if it is low "
@@ -480,8 +648,11 @@ class QualityGateStage(Stage):
                 "the recommendation above comes from the thresholds in config 'quality_gate'")
             options = [f"Accept recommendation ({'run fastp' if recommend else 'skip trimming'})",
                        "Run fastp", "Skip trimming", "Review the evidence per sample", "Stop pipeline"]
+            if ui.HEADLESS is not None:   # the per-sample review is part of the evidence; no menu loop
+                show_review(ctx, res)
             while True:
-                c = ui.choose("DECISION", options)
+                c = ui.choose("DECISION", options, key="quality_gate.trimming", allowed=[0, 1, 2, 4],
+                              extra={"statuses": sorted(statuses)})
                 if c != 3:
                     break
                 show_review(ctx, res)
@@ -491,7 +662,8 @@ class QualityGateStage(Stage):
             if decision == "skip" and recommend:
                 ui.warn("continuing without trimming despite the recommendation (your decision is recorded)")
         if "REVIEW" in statuses and decision == "skip":
-            if not ui.ask_yes_no("Some samples are flagged REVIEW (see reasons). Continue with them?", default=True):
+            if not ui.ask_yes_no("Some samples are flagged REVIEW (see reasons). Continue with them?", default=True,
+                                 key="quality_gate.continue_with_review_samples"):
                 raise UserAbort("stopped at quality gate (REVIEW samples)")
         d = {"decision": decision, "recommended": "trim" if recommend else "skip",
              "statuses": {s: r["status"] for s, r in res.items()}}
@@ -504,7 +676,7 @@ class QualityGateStage(Stage):
 
 class TrimmingStage(Stage):
     key, title, depends, expensive = "trimming_completed", "CONDITIONAL TRIMMING (fastp) + POST-TRIM QC", \
-        ("quality_assessed",), True
+        ("data_acquired", "quality_assessed"), True
     settings = ("fastp_parameters",)
     result_settings = ("fastp_parameters",)
 
@@ -519,6 +691,10 @@ class TrimmingStage(Stage):
                                f"(w{fp['cut_right_window_size']}/Q{fp['cut_right_mean_quality']}), "
                                f"min length {fp['length_required']}")]
 
+    def forget_evidence(self, ctx):
+        for kind in ("trimming", "fastqc_trimmed"):
+            SampleEvidence(ctx.project, kind).forget()
+
     def estimate_gb(self, ctx):
         d = (ctx.project.state.get("qc_decision") or {}).get("decision")
         return storage.estimate(ctx.project, self.key, ctx.samples) if d == "trim" else 0
@@ -530,13 +706,19 @@ class TrimmingStage(Stage):
             for sid in p.samples:
                 p.samples[sid].pop("trimmed", None)
             p.save()
+            set_aside(p, [p.path("data", "trimmed"), p.path("qc", "fastp"), p.path("qc", "fastqc_trimmed"),
+                          p.path("qc", "multiqc_trimmed"), p.path("qc", "assessment", "trimmed"),
+                          p.path("data", "metadata", "fastq_validation_trimmed.tsv")]
+                      if any(p.path("qc", "fastp").glob("*")) else [], "trimming is off")
+            p.prepare()
             ui.skipped("trimming not requested at the quality gate; raw reads will be aligned")
             dp = p.path("qc", "assessment", "qc_decision.json")
             return [dp], {"samples": ctx.samples, "trimmed": False}, {"trimmed": False}
         failures = {}
         for sid in ctx.samples:
             try:
-                trimming.trim_sample(p, sid, ctx.cfg["fastp_parameters"], ctx.threads, ctx.log("trimming", sid))
+                trimming.trim_sample(p, sid, ctx.cfg["fastp_parameters"], ctx.threads, ctx.log("trimming", sid),
+                                     evidence=SampleEvidence(p, "trimming"))
             except PipelineError as e:
                 failures[sid] = str(e)
         if ctx.dry_run:
@@ -559,7 +741,8 @@ class TrimmingStage(Stage):
                    f"{p.samples[s]['trimmed']['reads_before']:,}") for s, r in res.items()],
                  ["Sample", "Status", "Reads kept / before"])
         trimmed_files = [x for sid in ctx.samples for x in p.fastqs(sid, trimmed=True) if x]
-        return trimmed_files + outs + files + [p.path("qc", "fastp")], {"samples": ctx.samples, "trimmed": True,
+        fastp = [p.path("qc", "fastp", f"{sid}.fastp.{ext}") for sid in ctx.samples for ext in ("json", "html")]
+        return trimmed_files + outs + files + fastp, {"samples": ctx.samples, "trimmed": True,
                                                                           "fastp": ctx.cfg["fastp_parameters"]}, \
             {"trimmed": True}
 
@@ -569,7 +752,8 @@ class ReferenceStage(Stage):
     settings = ("hisat2_build.use_splice_sites_in_index", "reference_store")
     result_settings = ("hisat2_build", "featurecounts_parameters.feature_type",
                        "featurecounts_parameters.attribute")
-
+    rerun_note = ("re-run requested: the contents of the genome, annotation and index are checked again in full. They are "
+                  "shared with other projects, so the index is only built again if it is damaged or was made differently")
 
     def required_tools(self, ctx):
         return ("samtools", "hisat2-build", "hisat2-inspect", "hisat2_extract_splice_sites.py", "hisat2_extract_exons.py", "curl", "gzip")
@@ -593,7 +777,8 @@ class ReferenceStage(Stage):
 
         def on_feature_type(alt, why, counts):
             if not ui.ask_yes_no(f"Count '{alt}' features instead (and skip StringTie2, which needs exons)?",
-                                 default=True):
+                                 default=True, key="reference.use_alternative_feature_type",
+                                 extra={"why": why, "counts": counts}):
                 return False
             ctx.cfg["featurecounts_parameters"]["feature_type"] = alt
             if counts.get("exon", 0) < counts.get("gene", 0) * 0.5:
@@ -606,7 +791,8 @@ class ReferenceStage(Stage):
         manifest, info = reference_manager.prepare(
             r, ctx.cfg, ctx.threads, ctx.mem_gb, ctx.sysinfo["ram_available_gb"], log,
             on_feature_type=on_feature_type,
-            confirm_ram=lambda need, avail: ui.ask_yes_no("Attempt the index build anyway?", default=False),
+            confirm_ram=lambda need, avail: ui.ask_yes_no("Attempt the index build anyway?", default=False,
+                                                          key="reference.build_index_despite_low_memory"),
             dry_run=ctx.dry_run)
         if ctx.dry_run:
             return [], {}, {}
@@ -622,11 +808,11 @@ class ReferenceStage(Stage):
             f"HISAT2 index: {paths.index_prefix} (splice sites in index: {info['use_ss']})\n")
         r.update(info["state"])
         ctx.project.save()
-        outs = [proj_manifest, summary_txt, paths.gtf, paths.splice_sites, paths.bed12,
+        outs = [proj_manifest, summary_txt, paths.genome, paths.gtf, paths.splice_sites, paths.exons, paths.bed12,
                 *reference_manager.index_files(paths.index_prefix)]
         if r.get("stringtie_gtf") and r["stringtie_gtf"] != str(paths.gtf):
             outs.append(Path(r["stringtie_gtf"]))
-        return outs, {"reference": r.get("label")}, {"genes": gtf["genes"]}
+        return outs, {"reference": r.get("label"), "index": manifest["index"]["recipe"]}, {"genes": gtf["genes"]}
 
     def revalidate(self, ctx, data):
         r = ctx.project.state.get("reference") or {}
@@ -637,7 +823,7 @@ class ReferenceStage(Stage):
 
 class AlignmentStage(Stage):
     key, title, depends, expensive = "alignment_completed", "ALIGNMENT (HISAT2)", \
-        ("trimming_completed", "reference_ready"), True
+        ("data_acquired", "trimming_completed", "reference_ready"), True
     result_settings = ("aligner", "hisat2_parameters", "min_overall_alignment_rate_fail")
     settings = ("aligner", "hisat2_parameters", "samtools_sort_memory_per_thread", "min_overall_alignment_rate_fail",
                 "min_overall_alignment_rate_warn")
@@ -676,25 +862,31 @@ class AlignmentStage(Stage):
             if need > avail:
                 ui.warn("alignment may run out of memory and be killed by the operating system. Close other "
                         "programs, lower 'threads', or use a machine with more RAM.")
-                if not ui.ask_yes_no("Start the alignment anyway?", default=False):
+                if not ui.ask_yes_no("Start the alignment anyway?", default=False, key="alignment.start_despite_low_memory"):
                     raise UserAbort("alignment postponed: not enough free memory")
         rows, failures, outs = [], {}, []
+        evidence = SampleEvidence(p, "alignment")
+        set_aside(p, [f for sid in p.samples if sid not in ctx.samples for f in alignment.outputs(p, sid)],
+                  "samples no longer used") if not ctx.dry_run else None
         for sid in ctx.samples:
             final = p.path("alignment", "bam", f"{sid}.sorted.bam")
             reads = p.samples[sid]["trimmed"]["expected_reads_per_file"] if p.samples[sid].get("trimmed") \
                 else p.samples[sid].get("reads", {}).get("R1")
-            if not ctx.dry_run and final.exists():
-                ok, probs, m = bam_manager.validate_bam(final, reads, paired, ctx.threads)
-                if ok:
-                    ui.skipped(f"{sid}: existing BAM is valid; not re-aligning")
-                    rows.append(self._row(ctx, sid, m, reads, "PASS", []))
-                    outs += [final, Path(str(final) + ".bai"), p.path("alignment", "reports", f"{sid}.hisat2.summary")]
-                    continue
-                bad = final.with_name(f"{sid}.invalid.bam")
-                os.replace(final, bad)
-                ui.warn(f"{sid}: existing BAM invalid ({'; '.join(probs)}); moved to {bad.name}; re-aligning")
+            artifacts = alignment.outputs(p, sid)
+            reuse = False
+            if not ctx.dry_run:
+                request = alignment.request(p, sid, r, ctx.cfg, reads)
+                why = evidence.why_not(sid, request, artifacts)
+                reuse = why is None
+                if reuse:
+                    ui.skipped(f"{sid}: alignment unchanged (same reads, index, options and versions); not re-aligning")
+                elif final.exists():
+                    ui.info(f"{sid}: existing BAM not used ({why}); aligning again")
             try:
-                alignment.align_sample(p, sid, r, ctx.cfg, ctx.threads, ctx.mem_gb, ctx.log("alignment", sid))
+                if not reuse:
+                    if not ctx.dry_run:
+                        evidence.forget(sid)
+                    alignment.align_sample(p, sid, r, ctx.cfg, ctx.threads, ctx.mem_gb, ctx.log("alignment", sid))
             except PipelineError as e:
                 failures[sid] = str(e)
                 ui.failed(f"{sid}: alignment failed")
@@ -715,6 +907,7 @@ class AlignmentStage(Stage):
                 ui.warn(f"{sid}: overall alignment rate {rate}% is low")
             if not ok:
                 failures[sid] = "; ".join(probs)
+                evidence.forget(sid)
                 bad = final.with_name(f"{sid}.FAILED.bam")
                 os.replace(final, bad)
                 if Path(str(final) + ".bai").exists():
@@ -722,6 +915,8 @@ class AlignmentStage(Stage):
                 ui.failed(f"{sid}: BAM failed validation — {failures[sid]}")
                 rows.append(self._row(ctx, sid, m, reads, "FAILED", probs))
                 continue
+            if not reuse:
+                evidence.record(sid, request, artifacts)
             ui.ok(f"{sid}: BAM validated ({rate}% aligned, {m['primary']:,} primary records)")
             rows.append(self._row(ctx, sid, m, reads, "PASS", []))
             outs += [final, Path(str(final) + ".bai"), p.path("alignment", "reports", f"{sid}.hisat2.summary")]
@@ -733,6 +928,9 @@ class AlignmentStage(Stage):
         outs = [o for o in outs if not any(o.name.startswith(f + ".") for f in failures)]
         return outs + [summ], {"samples": ctx.samples}, {"aligned": len(ctx.samples)}
 
+    def forget_evidence(self, ctx):
+        SampleEvidence(ctx.project, "alignment").forget()
+
     def _row(self, ctx, sid, m, reads, status, probs):
         hs = alignment.parse_hisat2_summary(ctx.project.path("alignment", "reports", f"{sid}.hisat2.summary")) \
             if ctx.project.path("alignment", "reports", f"{sid}.hisat2.summary").exists() else {}
@@ -743,6 +941,8 @@ class AlignmentStage(Stage):
 
     def revalidate(self, ctx, data):
         problems = []
+        if runner.which("samtools") is None:
+            return []           # an archive can be checked without the tools: the recorded checksums decide
         for sid in ctx.samples:
             bam = ctx.project.path("alignment", "bam", f"{sid}.sorted.bam")
             q = runner.tool_output(["samtools", "quickcheck", "-v", str(bam)])
@@ -752,6 +952,7 @@ class AlignmentStage(Stage):
 
 
 class BamQCStage(Stage):
+    cohort = True
     key, title, depends = "bam_qc_completed", "BAM QC (samtools + MultiQC)", ("alignment_completed",)
 
 
@@ -765,10 +966,11 @@ class BamQCStage(Stage):
             files += bam_manager.qc_reports(p.path("alignment", "bam", f"{sid}.sorted.bam"), out, sid, ctx.threads,
                                             ctx.log("bam_qc", sid))
         mq = p.path("qc", "multiqc_alignment")
-        qc_manager.run_multiqc([p.path("alignment", "reports"), p.path("qc", "fastqc_raw")], mq,
-                               f"{p.name}: alignment QC", ctx.log("bam_qc"), self.key,
-                               expected_sources=files + [p.path("alignment", "reports", f"{sid}.hisat2.summary")
-                                                         for sid in ctx.samples])
+        sources = files + [p.path("alignment", "reports", f"{sid}.hisat2.summary") for sid in ctx.samples]
+        fastqc = [p.path("qc", "fastqc_raw", qc_manager.fastqc_basename(f) + ".zip")
+                  for sid in ctx.samples for f in p.fastqs(sid, trimmed=False) if f]
+        qc_manager.run_multiqc(sources + fastqc, mq, f"{p.name}: alignment QC", ctx.log("bam_qc"), self.key,
+                               expected_sources=sources)
         if ctx.dry_run:
             return [], {}, {}
         comb = p.path("alignment", "reports", "bam_qc_summary.tsv")
@@ -786,6 +988,7 @@ class BamQCStage(Stage):
 
 
 class StrandednessStage(Stage):
+    cohort = True
     key, title, depends = "strandedness_determined", "LIBRARY STRANDEDNESS", ("alignment_completed", "reference_ready")
     settings = ("strandedness", "strandedness_inference")
     result_settings = ("strandedness", "strandedness_inference")
@@ -845,21 +1048,24 @@ class StrandednessStage(Stage):
             value, source = configured, "config (user-specified)"
             if cons and cons != configured:
                 ui.warn(f"configured strandedness '{configured}' disagrees with inferred '{cons}'")
-                i = ui.choose("Which strandedness should be used?", [f"{configured} (configured)", f"{cons} (inferred)"])
+                i = ui.choose("Which strandedness should be used?", [f"{configured} (configured)", f"{cons} (inferred)"],
+                              key="strandedness.resolve_conflict", extra={"confidence": conf, "note": note})
                 value, source = (configured, "config (confirmed against inference)") if i == 0 else (cons, "RSeQC (user-selected)")
             confidence = "user-specified"
         elif cons:
             ui.ok(f"inferred strandedness: {cons.upper()} ({conf} confidence; {note})")
-            if ui.ask_yes_no(f"Use '{cons}' strandedness for featureCounts/StringTie2?", default=True):
+            if ui.ask_yes_no(f"Use '{cons}' strandedness for featureCounts/StringTie2?", default=True,
+                             key="strandedness.accept_inferred", extra={"confidence": conf, "note": note}):
                 value, source, confidence = cons, "RSeQC infer_experiment", conf
             else:
-                value = options[ui.choose("Select strandedness", options)]
+                value = options[ui.choose("Select strandedness", options, key="strandedness.select",
+                                         extra={"inferred": cons})]
                 source, confidence = "user-selected (overrode inference)", "user-specified"
         else:
             print()
             ui.warn("Library strandedness could not be automatically established.")
             value = options[ui.choose("Select strandedness (check the library prep kit; dUTP/TruSeq Stranded = reverse)",
-                                      options)]
+                                      options, key="strandedness.select", extra={"inferred": None})]
             source, confidence = "user-selected (inference inconclusive)", "user-specified"
         rec = {"value": value, "source": source, "confidence": confidence,
                "featurecounts_flag": strandedness.FEATURECOUNTS_FLAG[value],
@@ -874,6 +1080,7 @@ class StrandednessStage(Stage):
 
 
 class StringTieStage(Stage):
+    cohort = True
     key, title, depends, expensive = "stringtie_completed", "TRANSCRIPT QUANTIFICATION (StringTie2)", \
         ("strandedness_determined", "alignment_completed", "reference_ready"), True
     settings = ("stringtie_parameters",)
@@ -890,6 +1097,7 @@ class StringTieStage(Stage):
     def execute(self, ctx):
         p = ctx.project
         if not ctx.cfg["stringtie_parameters"].get("enabled", True):
+            self._set_aside_results(p, "StringTie2 is off")
             note = p.path("stringtie", "SKIPPED.txt")
             note.write_text("StringTie2 was disabled in the configuration "
                             "(stringtie_parameters.enabled: false).\n"
@@ -898,6 +1106,8 @@ class StringTieStage(Stage):
             return [note], {"samples": ctx.samples, "enabled": False}, {"enabled": False}
         strand = (p.state.get("strandedness") or {}).get("value", "unstranded")
         outs, failures = [], {}
+        if not ctx.dry_run:
+            self._set_aside_results(p, "transcript quantification is made again")
         r = ctx.ref()
         if not r.get("stringtie_gtf") and not ctx.dry_run:
             # reference prepared by an older version: derive the StringTie2-compatible annotation now
@@ -928,10 +1138,21 @@ class StringTieStage(Stage):
                                 cause="; ".join(failures.values()))
         files, ng, nt = stringtie.merge_tables(p, ctx.samples)
         ui.ok(f"StringTie2 validated: {nt:,} transcripts / {ng:,} genes quantified (TPM matrices in stringtie/merged/)")
-        return outs + files, {"samples": ctx.samples, "strand": strand}, {"genes": ng, "transcripts": nt}
+        return outs + files, {"samples": ctx.samples, "strand": strand, "enabled": True}, \
+            {"enabled": True, "genes": ng, "transcripts": nt}
+
+    @staticmethod
+    def _set_aside_results(p, why):
+        """No table of an earlier run (other settings, other samples) may stay beside the current result."""
+        p.path("stringtie", "SKIPPED.txt").unlink(missing_ok=True)
+        if any(f.is_file() for f in p.path("stringtie").rglob("*")):
+            set_aside(p, list(p.path("stringtie").iterdir()), why)
+        for d in ("abundance", "merged"):
+            p.path("stringtie", d).mkdir(parents=True, exist_ok=True)
 
 
 class FeatureCountsStage(Stage):
+    cohort = True
     key, title, depends = "featurecounts_completed", "GENE COUNTING (featureCounts)", \
         ("strandedness_determined", "alignment_completed", "reference_ready")
     settings = ("featurecounts_parameters",)
@@ -975,12 +1196,15 @@ class FeatureCountsStage(Stage):
                                 + "\n  - ".join(errors), stage=self.key,
                                 remedy="re-run alignment and gene counting; if it persists, report it with the logs")
         ui.ok("featureCounts totals reconcile with the BAM files (independent check)")
-        ui.table([(s, f"{v['assigned']:,}", f"{v['assigned_pct']}%") for s, v in stats.items()],
-                 ["Sample", "Assigned", "Assigned %"])
+        featurecounts.add_input_share(stats, fragments)
+        ui.table([(s, f"{v['assigned']:,}", f"{v['assigned_input_pct']}%" if "input" in v else "-", f"{v['assigned_pct']}%")
+                  for s, v in stats.items()],
+                 ["Sample", "Assigned", f"Share of read{' pairs' if p.is_paired() else 's'}", "Share of alignments"])
         low = [s for s, v in stats.items() if v["assigned_pct"] < featurecounts.LOW_ASSIGNED_WARN]
         if low:
-            ui.warn(f"low assignment rate (<{featurecounts.LOW_ASSIGNED_WARN}%) for {low}: check strandedness, "
-                    "annotation and rRNA contamination")
+            why = sorted({featurecounts.main_loss(stats[s]) for s in low} - {""})
+            ui.warn(f"low assignment rate (<{featurecounts.LOW_ASSIGNED_WARN}% of the alignments) for {', '.join(low)}. "
+                    f"Main reason: {'; or '.join(why)}. Check strandedness, annotation and rRNA contamination")
         (p.path("featurecounts", "featurecounts_stats.json")).write_text(json.dumps(stats, indent=2))
         ui.ok(f"featureCounts output validated: {len(genes):,} genes x {len(bams)} samples")
         return [txt, summ, p.path("featurecounts", "featurecounts_stats.json")], \
@@ -988,6 +1212,7 @@ class FeatureCountsStage(Stage):
 
 
 class CountMatrixStage(Stage):
+    cohort = True
     key, title, depends = "count_matrix_completed", "GENE COUNT MATRIX", ("featurecounts_completed",)
 
     def execute(self, ctx):
@@ -1006,8 +1231,8 @@ class CountMatrixStage(Stage):
                                 + "\n  - ".join(mismatch), stage=self.key,
                                 remedy="re-run gene counting; the featureCounts output may have been modified")
         groups = {}
-        for sid in ctx.samples:
-            groups.setdefault(p.samples[sid].get("bio_unit") or sid, []).append(sid)
+        for sid, unit in biological_units(ctx).items():
+            groups.setdefault(unit, []).append(sid)
         collapsed = False
         extra = []
         if any(len(v) > 1 for v in groups.values()):
@@ -1021,13 +1246,19 @@ class CountMatrixStage(Stage):
                 if len(runs) > 1:
                     print(f"  {u}: {', '.join(runs)}")
             print("Runs of the same library (lanes / technical replicates) are normally SUMMED before DESeq2.")
-            if ui.ask_yes_no("Sum counts of runs belonging to the same biological sample?", default=True):
+            if ui.ask_yes_no("Sum counts of runs belonging to the same biological sample?", default=True,
+                             key="count_matrix.sum_technical_replicates",
+                             extra={"groups": {u: r for u, r in groups.items() if len(r) > 1}}):
+                check_unit_names(groups)
                 count_matrix.write(genes, matrix, p.path("counts", "gene_count_matrix_per_run.tsv"),
                                    p.path("counts", "gene_count_matrix_per_run.csv"))
                 matrix = count_matrix.collapse(genes, matrix, {count_matrix_safe(u): r for u, r in groups.items()})
                 collapsed = True
                 extra.append("Technical replicates summed: " +
                              "; ".join(f"{u} = {'+'.join(r)}" for u, r in groups.items() if len(r) > 1))
+        if not collapsed:
+            set_aside(p, [p.path("counts", f"gene_count_matrix_per_run.{x}") for x in ("tsv", "csv")],
+                      "runs are not pooled")
         tsv, csvp = count_matrix.write(genes, matrix, p.path("counts", "gene_count_matrix.tsv"),
                                        p.path("counts", "gene_count_matrix.csv"))
         info = count_matrix.validate_file(tsv, expected_samples=list(matrix), expected_genes=len(genes))
@@ -1057,8 +1288,32 @@ class CountMatrixStage(Stage):
         summ = count_matrix.write_summary(p.path("counts", "count_matrix_summary.txt"), info, extra)
         ui.ok(f"count matrix validated: {info['genes']:,} genes x {len(units)} samples "
               f"({info['all_zero_genes']:,} genes with zero counts everywhere)")
-        return [tsv, csvp, summ, sinfo], {"samples": ctx.samples, "collapsed": collapsed}, \
+        return [tsv, csvp, summ, sinfo], {"samples": ctx.samples, "collapsed": collapsed,
+                                          "biological_units": biological_units(ctx)}, \
             {"genes": info["genes"], "units": units}
+
+
+    def revalidate(self, ctx, data):
+        recorded = (data.get("params") or {}).get("biological_units")
+        if recorded is not None and list(recorded.items()) != list(biological_units(ctx).items()):
+            return ["runs are assigned to other biological samples than when they were counted"]
+        return []
+
+
+def biological_units(ctx):
+    """{run: biological sample} for the current samples, in order."""
+    return {sid: ctx.project.samples[sid].get("bio_unit") or sid for sid in ctx.samples}
+
+
+def check_unit_names(groups):
+    """Two different biological samples must never be pooled because their names look alike once simplified."""
+    by_name = {}
+    for u in groups:
+        by_name.setdefault(count_matrix_safe(u), []).append(u)
+    clash = [" and ".join(repr(str(u)) for u in v) for v in by_name.values() if len(v) > 1]
+    if clash:
+        raise PipelineError("different biological samples would get the same name: " + "; ".join(clash),
+                            stage="count_matrix", remedy="give them clearly different names, then resume")
 
 
 def count_matrix_safe(u):
@@ -1083,7 +1338,8 @@ class DesignStage(Stage):
         for u in units:
             rec = p.samples[p.state["count_unit_runs"][u][0]]
             info[u] = {k: v for k, v in (rec.get("metadata") or {}).items() if isinstance(v, str)}
-        if not design.interactive(p, units, info, ctx.cfg):
+        confirm = design.headless_confirm if ui.HEADLESS is not None else design.interactive
+        if not confirm(p, units, info, ctx.cfg):
             raise UserAbort("design not confirmed yet")
         d = design.confirmed_design(p)
         meta = p.abs(d["metadata_file"])
@@ -1091,7 +1347,7 @@ class DesignStage(Stage):
         if problems:
             raise PipelineError("metadata does not match count matrix: " + "; ".join(problems), stage=self.key)
         params = r_bridge.build_params(p, ctx.cfg, d)
-        pp = r_bridge.write_params(p, params)
+        pp = write_json(p.path("temp", "design_check_params.json"), params)
         rs = ctx.envs.rscript()
         if rs:
             r_bridge.run(rs, pp, ctx.log("deseq2"), validate_only=True)
@@ -1137,7 +1393,7 @@ class DESeq2Stage(Stage):
             f"PYTHON PIPELINE COMPLETE\nCount matrix: counts/gene_count_matrix.tsv\nMetadata: {d.get('metadata_file')}\n"
             f"Design: {d.get('formula')}\nSamples: {', '.join(d.get('samples', []))}\n"
             f"Reference: {(p.state.get('reference') or {}).get('label')}\nStrandedness: {s.get('value')}\n")
-        if not ctx.dry_run and not ui.ask_yes_no("Proceed to DESeq2?", default=True):
+        if not ctx.dry_run and not ui.ask_yes_no("Proceed to DESeq2?", default=True, key="deseq2.proceed"):
             raise UserAbort("DESeq2 not started")
         if ctx.dry_run:
             runner.run([ctx.envs.rscript() or "Rscript", "--vanilla", r_bridge.R_MAIN, "deseq2_params.json"],
@@ -1148,8 +1404,20 @@ class DESeq2Stage(Stage):
         if cfg.get("annotation", {}).get("enabled"):
             orgdb = C.load_catalog()["organisms"].get(r.get("organism"), {}).get("bioc_orgdb")
         params = r_bridge.build_params(p, cfg, d, orgdb)
-        pp = r_bridge.write_params(p, params)
-        r_bridge.run(ctx.envs.rscript(), pp, ctx.log("deseq2"))
+        stage = r_bridge.run_staged(p, ctx.envs.rscript(), params, ctx.log("deseq2"))
+        # the new results are complete and checked: only now do they replace the earlier ones, as a whole, so tables
+        # or plots of an earlier design or contrast can never be mistaken for current ones
+        final = [p.path(*parts) for parts in r_bridge.RESULT_FOLDERS]
+        extra = [p.path("results", "upregulated"), p.path("results", "downregulated")]
+        if any(f.is_file() for x in final for f in x.rglob("*")):
+            set_aside(p, final + extra, "new DESeq2 results")
+        for x in final:
+            if x.exists():
+                x.rmdir() if not any(x.iterdir()) else set_aside(p, [x], "unrecognised files in the result folder")
+            os.replace(stage / x.relative_to(p.root), x)
+        for x in extra:
+            x.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(stage)
         summary = r_bridge.validate_outputs(p, params)
         for name, c in summary["contrasts"].items():
             for kind in ("upregulated", "downregulated"):
@@ -1182,7 +1450,11 @@ class DESeq2Stage(Stage):
 
 
 class ReportStage(Stage):
-    key, title, depends = "report_generated", "FINAL REPORT + MANIFEST", ("deseq2_completed",)
+    key, title, depends = "report_generated", "FINAL REPORT + MANIFEST", (
+        # it shows something of every step
+        "data_acquired", "fastq_verified", "raw_qc_completed", "quality_assessed", "trimming_completed", "reference_ready",
+        "alignment_completed", "bam_qc_completed", "strandedness_determined", "stringtie_completed",
+        "featurecounts_completed", "count_matrix_completed", "design_confirmed", "deseq2_completed")
 
     def execute(self, ctx):
         from . import manifest, report_manager
@@ -1220,6 +1492,9 @@ ui.STAGE_TITLES.update(count_matrix=ui.STAGE_TITLES["count_matrix_completed"],
 
 def settings_snapshot(cfg, stage):
     return {k: C.get(cfg, k) for k in stage.result_settings}
+
+
+UNTRACKED = "made by a version that did not track all inputs of this step"
 
 
 def settings_changes(ctx, stage, data):
@@ -1262,12 +1537,27 @@ def stage_status(ctx, stage, deep=False, memo=None):
         if s != "VALID":
             memo[stage.key] = ("INVALID", f"upstream stage '{dep}' is {s}")
             return memo[stage.key]
+    probs = own_problems(ctx, stage, data, deep)
+    memo[stage.key] = ("VALID", None) if not probs else ("INVALID", "; ".join(probs[:3]))
+    return memo[stage.key]
+
+
+def own_problems(ctx, stage, data, deep):
+    """Everything wrong with one completed stage itself (the state of earlier stages is not looked at here)."""
     probs = settings_changes(ctx, stage, data) + ctx.cp.verify_files(stage.key, deep=deep)
-    cleaned = set(ctx.project.state.get("cleaned_files", []))
-    probs = [x for x in probs if not any(x.endswith(c) for c in cleaned)]
-    rec_samples = set((data.get("params") or {}).get("samples") or [])
-    if rec_samples and not set(ctx.samples) <= rec_samples:
-        probs.append("sample selection changed (new samples not yet processed)")
+    cleaned = {f"missing output: {c}" for c in ctx.project.state.get("cleaned_files", [])}
+    probs = [x for x in probs if x not in cleaned]
+    recorded = (data.get("params") or {}).get("samples")
+    if recorded is not None:
+        new = [x for x in ctx.samples if x not in recorded]
+        if new:
+            probs.append(f"sample selection changed (new samples not yet processed: {', '.join(new[:5])})")
+        elif stage.cohort and list(recorded) != ctx.samples:
+            gone = [x for x in recorded if x not in ctx.samples]
+            probs.append("sample selection changed (" + (f"no longer used: {', '.join(gone[:5])}" if gone
+                                                         else "other order") + ")")
+    if set(data.get("depends_on", {})) != set(stage.depends):
+        probs.append(UNTRACKED)
     for dep in stage.depends:
         if ctx.cp.read(dep) is None:
             probs.append(f"upstream stage {dep} has no checkpoint")
@@ -1277,8 +1567,7 @@ def stage_status(ctx, stage, deep=False, memo=None):
         except Exception as e:  # fail-safe: an unexpected error marks the stage INVALID (re-run), never VALID
             ui.log.debug("revalidation of %s raised", stage.key, exc_info=True)
             probs = [f"could not re-check outputs ({type(e).__name__}: {e}); the stage will be re-run"]
-    memo[stage.key] = ("VALID", None) if not probs else ("INVALID", "; ".join(probs[:3]))
-    return memo[stage.key]
+    return probs
 
 
 def status_table(ctx, deep=False):
@@ -1379,11 +1668,35 @@ def change_settings(ctx, stage):
         ui.warn("this stage already has a checkpoint; re-run it for the new setting to take effect")
 
 
+def require_bulk(ctx):
+    """Nothing in a file proves that a library is bulk RNA-seq, so somebody who knows it has to say it, once."""
+    p = ctx.project
+    todo = data_manager.undeclared(p, ctx.samples)
+    if not todo:
+        return
+    evidence = data_manager.library_evidence(p, todo)
+    ui.explain("whether these samples are bulk RNA-seq",
+               "in bulk RNA-seq, RNA of many cells is sequenced together. Data of single cells, single nuclei or tissue "
+               "positions (spatial) need other programs; here they would give numbers that look normal but are wrong",
+               "your answer is recorded with the project and shown in the report; new or replaced samples are asked "
+               "about again",
+               "yes: continue; no: stop, nothing is changed")
+    for x in evidence:
+        print(ui.fill(x, "  ", "    "))
+    if not ui.ask_yes_no(f"Are all {len(todo)} sample(s) bulk RNA-seq?", default=False, key="library.confirm_bulk",
+                         extra={"samples": todo, "evidence": evidence}):
+        raise UserAbort("not declared as bulk RNA-seq")
+    data_manager.declare_bulk(p, todo, "headless decision" if ui.HEADLESS is not None else "user", evidence)
+
+
 def run_stage(ctx, idx, stage):
     """Execute one stage with full START/VALIDATION/EXECUTION/POST-VALIDATION/checkpoint semantics."""
+    if ui.HEADLESS is not None:
+        ui.HEADLESS.stage_started(idx, stage.key, stage.title)
     ui.status("RUNNING", f"STEP {idx}: {stage.title} — START")
+    memo = {}
     for dep in stage.depends:
-        s, why = stage_status(ctx, BY_KEY[dep])
+        s, why = stage_status(ctx, BY_KEY[dep], deep=not ctx.dry_run, memo=memo)
         if s != "VALID" and not ctx.dry_run:
             raise PipelineError(f"upstream stage '{dep}' is {s}" + (f": {why}" if why else ""), stage=stage.key,
                                 remedy="resume the project so earlier stages are completed first")
@@ -1392,14 +1705,14 @@ def run_stage(ctx, idx, stage):
         raise PipelineError(f"required software not found for this step: {', '.join(missing)}", stage=stage.key,
                             cause="the scientific tools environment is missing or incomplete",
                             remedy="run 'rnaseq-pipeline --check' for details, then main menu 4 "
-                                   "(Manage Dependencies) to install them")
+                                   "(Setup and repair) to install them")
     unusable = dependency_manager.unusable(stage.required_tools(ctx))
     if unusable:
         raise PipelineError("installed software cannot be used for this step: " + "; ".join(unusable),
                             stage=stage.key, cause="an outdated or incompatible build is installed; results from it "
                                                    "would not match the tested pipeline",
                             remedy="run 'rnaseq-pipeline --check' for the exact fix, or main menu 4 "
-                                   "(Manage Dependencies); nothing was run")
+                                   "(Setup and repair); nothing was run")
     if not ctx.dry_run:
         retry = [s for s, r in ctx.project.samples.items()
                  if r.get("status") == "FAILED" and r.get("failed_stage") == stage.key]
@@ -1413,11 +1726,16 @@ def run_stage(ctx, idx, stage):
     probs = stage.check_inputs(ctx)
     if probs:
         raise PipelineError("; ".join(probs), stage=stage.key)
+    if not ctx.dry_run:
+        require_bulk(ctx)
     ui.ok("inputs validated")
     est = stage.estimate_gb(ctx)
     if est >= 1 and not ctx.dry_run:
         if not storage.preflight(ctx.project.root, est, ctx.cfg):
             raise UserAbort("insufficient/borderline storage")
+    if stage.key in ctx.force and not ctx.dry_run:
+        ui.info(stage.rerun_note)
+        stage.forget_evidence(ctx)
     try:
         outputs, params, summary = stage.execute(ctx)
     except PermissionError as e:
@@ -1427,51 +1745,127 @@ def run_stage(ctx, idx, stage):
                             remedy=f"make it writable (for example: chmod -R u+w '{ctx.project.root}') or copy the "
                                    "project to a writable location, then resume; outputs of this step were not "
                                    "accepted") from e
+    except OSError as e:
+        full = e.errno in (errno.ENOSPC, errno.EDQUOT)
+        raise PipelineError("the disk is full (or your quota is used up)" if full else
+                            f"a file could not be read or written: {e}", stage=stage.key,
+                            cause=str(e) if full else None,
+                            remedy="free space, then resume; the unfinished output of this step is not used and "
+                                   "earlier results are kept" if full else
+                                   "check the disk and the named file, then resume") from e
     if ctx.dry_run:
         ui.status("DRY-RUN", f"{stage.title}: no outputs written, no checkpoint")
         return
     params = dict(params or {})
     params["settings"] = settings_snapshot(ctx.cfg, stage)
-    ctx.cp.write(stage.key, outputs, params=params, depends_on=stage.depends, summary=summary)
+    ctx.cp.invalidate(stage.key, "replaced by a new run")     # the earlier record is kept, not overwritten
+    ctx.force.discard(stage.key)
+    ctx.cp.write(stage.key, outputs, params=params, depends_on=stage.depends, summary=summary,
+                 tools={t: dependency_manager.version_of(t) for t in stage.required_tools(ctx)
+                        if t in dependency_manager.EXECUTABLES})
     ctx.project.log_event(f"stage {stage.key} completed")
+    ui.event("stage_completed", key=stage.key, index=idx, summary=summary)
     ui.ok(f"STEP {idx}: {stage.title} — SUCCESS (checkpoint written)")
 
 
-def run_pipeline(ctx, from_stage=None, only=None):
-    """Walk the state machine; skip valid stages; stop on failure/abort. Returns True when all done."""
+def run_pipeline(ctx, from_stage=None, only=None, force=()):
+    """Run the steps that are not complete and record this run (runs.py). Returns True when all done."""
+    if ctx.dry_run:
+        return _walk(ctx, None, from_stage, only, force)
+    from . import runs
+    attempt = runs.Attempt(ctx, force, from_stage)
+    ctx.run_id = attempt.record["run_id"]
+    outcome = "interrupted", None
+    try:
+        done = _walk(ctx, attempt, from_stage, only, force)
+        outcome = attempt.ended or ("stopped", None)
+        if done and not only and stage_status(ctx, BY_KEY["report_generated"], deep=True)[0] == "VALID":
+            outcome = "complete", None
+        return done
+    except BaseException as e:
+        waiting = type(e).__name__ == "DecisionRequired"
+        outcome = ("waiting", f"decision needed: {e}") if waiting else (
+            "interrupted" if isinstance(e, KeyboardInterrupt) else "failed", e)
+        raise
+    finally:
+        try:
+            attempt.finish(*outcome)
+        except OSError as e:
+            ui.warn(f"the record of this run could not be completed: {e}")
+        runs.write_guides(ctx.project)
+
+
+def _walk(ctx, attempt, from_stage, only, force):
+    """Walk the state machine; skip valid stages; stop on failure/abort. Returns True when all done.
+
+    A stage is skipped only after the full contents of its outputs and inputs were compared with the record (each
+    unchanged file is read once per session). force: stage keys to run again although they are valid; the stages
+    after them are then re-checked and repeated only where the new result differs."""
+    from . import runs
+    ctx.force |= set(force)
+    if not ctx.dry_run and any(ctx.cp.exists(s.key) for s in STAGES):
+        ui.info("checking the contents of earlier results (large projects: this can take a few minutes)")
     start = 0 if from_stage is None else [s.key for s in STAGES].index(from_stage)
     for i, st in enumerate(STAGES[start:], start + 1):
         if only and st.key != only:
             continue
-        s, why = stage_status(ctx, st)
+        s, why = stage_status(ctx, st, deep=not ctx.dry_run)
+        if s == "VALID" and st.key in ctx.force:
+            s, why = "FORCED", None
         if s == "VALID":
             ui.ok(f"STEP {i}: {st.title} — already complete (checkpoint revalidated)")
+            ui.event("stage_valid", key=st.key, index=i)
+            if attempt:
+                attempt.reused(st)
             continue
         if s == "INVALID":
             ui.warn(f"STEP {i}: checkpoint no longer valid ({why}); stage will be re-run")
-        if not ctx.dry_run and not (ctx.auto and not st.expensive):
+        if not ctx.dry_run and ui.HEADLESS is None and not (ctx.auto and not st.expensive):
             choice = stage_screen(ctx, i, st)
             if choice != "run":
+                if attempt:
+                    attempt.ended = "stopped", f"stopped before {st.title}"
                 return False
+        before = ctx.cp.fingerprint(st.key)
+        if attempt:
+            attempt.begin(st, "run again on request" if s == "FORCED" else why or "not done before")
         try:
             run_stage(ctx, i, st)
+            if attempt:
+                changed = before is not None and ctx.cp.fingerprint(st.key) != before
+                attempt.end("done", changed=changed if before is not None else None)
+                if changed:
+                    runs.retire(ctx, st, STAGES)
         except KeyboardInterrupt as e:
             print()
             how = f"stopped by {e.signame}" if isinstance(e, Terminated) else "interrupted"
             ui.warn(f"{how} during {st.title}; running tools were stopped and partial outputs (*.partial) will "
                     "not be used. Resume the project to continue.")
             ctx.project.log_event(f"stage {st.key} {how}")
+            if attempt:
+                attempt.end("interrupted", how)
+                attempt.ended = "interrupted", f"{how} during {st.title}"
             if isinstance(e, Terminated):
                 raise
             return False
         except UserAbort as e:
             ui.info(f"stopped: {e}")
+            ui.event("stage_stopped", key=st.key, index=i, reason=str(e))
+            if attempt:
+                attempt.end("stopped", e)
+                attempt.ended = "stopped", str(e)
+            if ui.HEADLESS is not None:
+                ui.HEADLESS.stop_reason = str(e)
             return False
         except PipelineError as e:
             if not e.stage:
                 e.stage = st.key
             ui.explain_failure(e)
             ctx.project.log_event(f"stage {st.key} failed: {e}")
+            ui.event("stage_failed", key=st.key, index=i, problem=str(e))
+            if attempt:
+                attempt.end("failed", e)
+                attempt.ended = "failed", f"{st.title}: {e}"
             return False
     if ctx.dry_run:
         ui.ok("dry run complete — nothing was executed or written")

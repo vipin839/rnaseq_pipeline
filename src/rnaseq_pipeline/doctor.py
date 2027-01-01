@@ -30,10 +30,10 @@ class Report:
         return FAIL if FAIL in states else (WARN if WARN in states else PASS)
 
 
-def _run(cmd, cwd, timeout=120):
+def _run(cmd, cwd, timeout=120, keep=400):
     r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, timeout=timeout,
                        env=runner.child_env())
-    return r.returncode, (r.stdout + r.stderr)[-400:]
+    return r.returncode, (r.stdout + r.stderr)[-keep:]
 
 
 def _tiny_dataset(d):
@@ -44,6 +44,7 @@ def _tiny_dataset(d):
     (d / "a.gtf").write_text(
         'c1\tt\texon\t201\t700\t.\t+\t.\tgene_id "G1"; transcript_id "T1";\n'
         'c1\tt\texon\t1001\t1600\t.\t+\t.\tgene_id "G1"; transcript_id "T1";\n')
+    (d / "a.bed").write_text("c1\t200\t1600\tT1\t0\t+\t200\t1600\t0\t2\t500,600,\t0,800,\n")
     tx = genome[200:700] + genome[1000:1600]
     comp = str.maketrans("ACGT", "TGCA")
     with open(d / "r1.fq", "w") as f1, open(d / "r2.fq", "w") as f2:
@@ -67,7 +68,17 @@ FUNCTIONAL = [
                          "-j", d / "fp.json", "-h", d / "fp.html"]),
     # the same options as the QC step (qc_manager.run_fastqc), so an incompatible FastQC fails here, not mid-run
     ("fastqc", lambda d: ["fastqc", "-q", "--outdir", d, "--noextract", d / "r1.fq"]),
+    ("hisat2-inspect", lambda d: ["hisat2-inspect", "-s", d / "idx"]),
+    ("splice sites", lambda d: ["hisat2_extract_splice_sites.py", d / "a.gtf"]),
+    ("exons", lambda d: ["hisat2_extract_exons.py", d / "a.gtf"]),
+    ("infer_experiment.py", lambda d: ["infer_experiment.py", "-i", d / "a.bam", "-r", d / "a.bed"]),
+    ("multiqc", lambda d: ["multiqc", "-q", "-o", d / "mqc", d]),
+    ("pigz", lambda d: ["pigz", "-k", d / "a.gtf"]),
 ]
+
+# A tool whose failure makes the tests after it meaningless
+_CHAIN = ("hisat2-build", "hisat2", "samtools", "samtools index", "featureCounts", "stringtie", "hisat2-inspect",
+          "infer_experiment.py")
 
 
 def check_functional(rep, fixes=None):
@@ -81,7 +92,7 @@ def check_functional(rep, fixes=None):
             tool = cmd(d)[0]
             if runner.which(tool) is None:
                 continue  # already reported as missing
-            if name in ("hisat2", "samtools", "samtools index", "featureCounts", "stringtie") and broken:
+            if name in _CHAIN and broken & set(_CHAIN):
                 rep.add("Functional test", name, WARN, "skipped (an earlier step failed)")
                 continue
             try:
@@ -111,21 +122,49 @@ def check_functional(rep, fixes=None):
         shutil.rmtree(d, ignore_errors=True)
 
 
+_R_TEST = """
+for (p in c("DESeq2", "apeglm", "EnhancedVolcano", "ggplot2", "ggrepel", "scales", "pheatmap", "RColorBrewer",
+            "data.table", "dplyr", "tibble", "readr", "jsonlite")) {
+  ok <- suppressWarnings(suppressPackageStartupMessages(require(p, character.only=TRUE, quietly=TRUE)))
+  cat("LOAD", p, ok, "\\n")
+}
+set.seed(1)
+m <- matrix(rnbinom(1200, mu=rep(rep_len(c(50, 200, 800), 200), 6), size=10), 200)
+m[1:20, 4:6] <- m[1:20, 4:6] * 8L
+dimnames(m) <- list(paste0("g", 1:200), paste0("s", 1:6))
+storage.mode(m) <- "integer"
+d <- suppressMessages(DESeq(DESeqDataSetFromMatrix(m, data.frame(c=factor(rep(c("a", "b"), each=3)),
+                                                                row.names=colnames(m)), ~c), quiet=TRUE))
+r <- results(d)
+cat("DESEQ", sum(r$padj[1:20] < 0.05, na.rm=TRUE), "\\n")
+s <- suppressMessages(lfcShrink(d, coef=2, type="apeglm", quiet=TRUE))
+cat("SHRINK", all(is.finite(s$log2FoldChange)), "\\n")
+"""
+
+
 def check_r(rep, rscript):
+    """Load every package the analysis uses and find genes that are known to differ in a small simulated data set."""
     if not rscript:
         rep.add("R", "Rscript", FAIL, "not found", "install the R environment (main menu 4)")
         return
-    code, out = _run([rscript, "-e", "suppressPackageStartupMessages({library(DESeq2); library(ggplot2); "
-                                      "library(pheatmap); library(jsonlite)}); "
-                                      "dds <- DESeqDataSetFromMatrix(matrix(c(10L,20L,30L,40L,5L,6L,7L,8L), 2, "
-                                      "dimnames=list(c('g1','g2'), paste0('s',1:4))), "
-                                      "data.frame(c=factor(c('a','a','b','b')), row.names=paste0('s',1:4)), ~c); "
-                                      "cat('R-OK', ncol(dds))"], Path.cwd(), timeout=300)
-    if code == 0 and "R-OK 4" in out:
-        rep.add("R", "DESeq2 + plotting packages", PASS, "loaded and built a test dataset")
-    else:
-        rep.add("R", "DESeq2 + plotting packages", FAIL, out.strip().splitlines()[-1][:100] if out.strip() else "",
-                "install/repair the R environment (main menu 4)")
+    try:
+        _, out = _run([rscript, "-e", _R_TEST], Path.cwd(), timeout=300, keep=20000)
+    except subprocess.TimeoutExpired:
+        out = "timed out"
+    optional = {p for p, _, required, _ in dependency_manager.R_PACKAGES if not required}
+    broken = [p for p, *_ in dependency_manager.R_PACKAGES if f"LOAD {p} TRUE" not in out]
+    fix = "install/repair the R environment (main menu 4)"
+    for p in broken:
+        rep.add("R", f"{p} loads", WARN if p in optional else FAIL, "installed but cannot be loaded, or missing", fix)
+    if not broken:
+        rep.add("R", "all packages load", PASS, f"{len(dependency_manager.R_PACKAGES)} packages")
+    found = next((int(x.split()[1]) for x in out.splitlines() if x.startswith("DESEQ ")), None)
+    last = out.strip().splitlines()[-1][:100] if out.strip() else "no output"
+    rep.add("R", "DESeq2 test analysis", PASS if (found or 0) >= 15 else FAIL,
+            f"{found} of 20 changed genes found" if found is not None else last, "" if (found or 0) >= 15 else fix)
+    if "apeglm" not in broken:
+        ok = "SHRINK TRUE" in out
+        rep.add("R", "fold-change shrinkage", PASS if ok else FAIL, "apeglm works" if ok else last, "" if ok else fix)
 
 
 def check_network(rep):
@@ -147,8 +186,15 @@ def check_network(rep):
                     "needed only for public data and reference downloads; check the internet connection")
 
 
-def run(cfg, envs, projects_dir, config_sources, quick=False):
+def run(cfg, envs, projects_dir, config_sources, quick=False, network=True, installation_only=False, extras=()):
+    """network=False: only what an analysis of local files needs. installation_only: the programs, not the computer or
+    the settings. extras: optional R packages that must load (names in any case)."""
     rep = Report()
+    if installation_only:
+        _check_programs(rep, envs, quick)
+        if extras:
+            check_extras(rep, envs.rscript(), extras)
+        return rep
     info = system_check.collect(projects_dir, r_bin=envs.rscript(), conda_bin=envs.conda_bin())
     crit, warns = system_check.assess(info, cfg=cfg)
     rep.add("System", "OS", PASS if info["os"] == "Linux" else FAIL, info["distribution"],
@@ -190,6 +236,13 @@ def run(cfg, envs, projects_dir, config_sources, quick=False):
     conda = envs.conda_bin()
     rep.add("Environment", "conda/mamba", PASS if conda else WARN, str(conda or "not found"),
             "" if conda else "only needed to install/repair tools from the menu")
+    _check_programs(rep, envs, quick)
+    if not quick and network:
+        check_network(rep)
+    return rep
+
+
+def _check_programs(rep, envs, quick):
     tools = dependency_manager.detect_tools()
     fixes = {}
     for t in tools:
@@ -213,8 +266,20 @@ def run(cfg, envs, projects_dir, config_sources, quick=False):
     if not quick:
         check_functional(rep, fixes)
         check_r(rep, envs.rscript())
-        check_network(rep)
-    return rep
+    for text in dependency_manager.conflicts(r_info):
+        rep.add("Conflicts", text.split(":")[0].split(" is ")[0], WARN, text,
+                "remove the version that is not wanted, or take its folder off PATH / out of the personal R library")
+
+
+def check_extras(rep, rscript, names):
+    """Load optional packages by name; R names differ from conda names in upper and lower case."""
+    code = ("have <- rownames(installed.packages()); for (n in commandArgs(TRUE)) { p <- have[tolower(have) == n]; "
+            "ok <- length(p) == 1 && suppressWarnings(suppressPackageStartupMessages(require(p, character.only=TRUE, "
+            "quietly=TRUE))); cat('EXTRA', n, ok, '\\n') }")
+    _, out = _run([rscript, "-e", code, *names], Path.cwd(), timeout=600, keep=20000)
+    for n in names:
+        ok = f"EXTRA {n} TRUE" in out
+        rep.add("Optional", n, PASS if ok else FAIL, "loads" if ok else "does not load", "" if ok else "run --setup again")
 
 
 def show(rep):

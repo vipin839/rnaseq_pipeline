@@ -5,7 +5,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from .secrets import ScrubFilter, scrub
+from .secrets import ScrubFormatter, scrub_data
 
 log = logging.getLogger("rnaseq")
 _lock = threading.Lock()
@@ -29,12 +29,11 @@ def attach_project(logs_dir):
     detach_project()
     main = logging.FileHandler(logs_dir / "pipeline.log", encoding="utf-8")
     main.setLevel(logging.DEBUG)
-    main.setFormatter(logging.Formatter(FMT))
+    main.setFormatter(ScrubFormatter(FMT))
     errs = logging.FileHandler(logs_dir / "pipeline_errors.log", encoding="utf-8")
     errs.setLevel(logging.WARNING)
-    errs.setFormatter(logging.Formatter(FMT))
+    errs.setFormatter(ScrubFormatter(FMT))
     for h in (main, errs):
-        h.addFilter(ScrubFilter())
         log.addHandler(h)
     _state["handlers"] = [main, errs]
     _state["logs_dir"] = logs_dir
@@ -57,7 +56,7 @@ def record_command(entry):
     d = _state["logs_dir"]
     if d is None:
         return
-    entry = {k: (scrub(v) if isinstance(v, str) else v) for k, v in dict(entry).items()}
+    entry = scrub_data(dict(entry))
     entry.setdefault("timestamp", datetime.now().isoformat(timespec="seconds"))
     with _lock:
         with open(d / "commands.jsonl", "a", encoding="utf-8") as f:

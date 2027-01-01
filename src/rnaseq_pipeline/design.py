@@ -107,6 +107,10 @@ def validate(table, formula, reference_level, contrasts):
     for num, den in contrasts or []:
         if num not in levels or den not in levels or num == den:
             problems.append(f"invalid contrast {num} vs {den}")
+    folders = [f"{num}_vs_{den}" for num, den in contrasts or []]
+    for x in sorted({x for x in folders if folders.count(x) > 1}):
+        # the same comparison twice, or a_vs_b against c and a against b_vs_c
+        problems.append(f"two comparisons would share the result folder '{interest}_{x}'; remove one or rename a group")
     return problems
 
 
@@ -191,7 +195,7 @@ def save_confirmed(project, table, formula, reference, contrasts):
          "formula": formula, "variables": variables, "variable_of_interest": variables[-1],
          "reference_level": reference, "contrasts": [list(c) for c in contrasts],
          "metadata_file": project.rel(meta_path), "metadata_sha256": file_sha256(meta_path),
-         "samples": list(table["rows"])}
+         "samples": list(table["rows"]), "sample_runs": project.state.get("count_unit_runs")}
     dpath = project.path("counts", "design.json")
     dpath.write_text(json.dumps(d, indent=2))
     project.state["design"] = d
@@ -212,11 +216,35 @@ def confirmed_design(project):
 
 def interactive(project, samples, info, cfg):
     """Edit + confirm the design. Returns True if confirmed."""
+    runs = project.state.get("count_unit_runs")
     draft = project.state.get("design_draft")
-    table = draft if draft and set(draft["rows"]) == set(samples) else new_table(samples)
-    formula = (project.state.get("design") or {}).get("formula") or cfg.get("design_formula", "~ condition")
-    reference = None
-    contrasts = None
+    settings = project.state.get("design_draft_settings") or {}
+    # labels are only ever taken over for exactly the same samples, in the same order, made of the same runs
+    if draft and (list(draft["rows"]) != list(samples) or settings.get("runs", runs) != runs):
+        ui.warn("the saved draft belongs to other samples and is not used")
+        draft = None
+    table = draft or new_table(samples)
+    formula = settings.get("formula") if draft else None
+    formula = formula or cfg.get("design_formula", "~ condition")
+    reference = settings.get("reference") if draft else None
+    contrasts = [tuple(c) for c in settings["contrasts"]] if draft and settings.get("contrasts") else None
+    if not draft:
+        saved = confirmed_design(project)
+        if saved and saved.get("samples") == list(samples) and saved.get("sample_runs", runs) == runs:
+            import_tsv(table, project.abs(saved["metadata_file"]))
+            reference = saved["reference_level"]
+            contrasts = [tuple(c) for c in saved["contrasts"]]
+            formula = saved["formula"]
+            ui.info("Showing the last verified design. Review and explicitly confirm to use it again.")
+    sheet = project.state.get("sheet_groups")
+    if sheet and not draft and not any(any(r.values()) for r in table["rows"].values()):
+        for s in samples:
+            run = project.samples.get(((runs or {}).get(s) or [s])[0]) or {}
+            for col, v in (sheet.get(run.get("bio_unit") or s) or {}).items():
+                table["rows"][s][col] = v
+                if col not in table["columns"]:
+                    table["columns"].append(col)
+        ui.info("These values are from the columns you filled in in your sample sheet. Please check them.")
     fields = public_fields(info)
     info_cols = [c for c in ("sample_title", "geo_title", "geo_treatment", "geo_source_name") if c in fields][:2]
 
@@ -224,6 +252,8 @@ def interactive(project, samples, info, cfg):
 
     def save_draft():
         project.state["design_draft"] = table
+        project.state["design_draft_settings"] = {"formula": formula, "reference": reference, "runs": runs,
+                                                  "contrasts": contrasts}
         project.save()
 
     while True:
@@ -339,6 +369,7 @@ def interactive(project, samples, info, cfg):
                 if ui.ask_yes_no("CONFIRM this experimental design for DESeq2?", False):
                     save_confirmed(project, table, formula, ref, cons)
                     project.state.pop("design_draft", None)
+                    project.state.pop("design_draft_settings", None)
                     project.save()
                     ui.ok("design confirmed and saved (counts/sample_metadata.tsv, counts/design.json)")
                     return True
@@ -348,3 +379,65 @@ def interactive(project, samples, info, cfg):
             save_draft()
         except (ValueError, PipelineError) as e:
             ui.error(str(e))
+
+
+def _table_from_answer(value, samples):
+    """Build a design table from a headless answer; every sample must appear exactly once, nothing else."""
+    cols = value.get("columns")
+    rows = value.get("rows")
+    if not isinstance(cols, list) or not cols or not isinstance(rows, dict):
+        raise ValueError("the design needs 'columns' (list) and 'rows' (object sample -> values)")
+    cols = [V.column_name(c) for c in cols]
+    if len(set(cols)) != len(cols):
+        raise ValueError("column names must be unique")
+    if set(rows) != set(samples):
+        missing, extra = sorted(set(samples) - set(rows)), sorted(set(rows) - set(samples))
+        raise ValueError("the design must list exactly the samples of the count matrix"
+                         + (f"; missing: {', '.join(missing)}" if missing else "")
+                         + (f"; unknown: {', '.join(extra)}" if extra else ""))
+    table = {"columns": cols, "rows": {}}
+    for s in samples:  # count-matrix order, as in the interactive editor
+        row = rows[s]
+        if not isinstance(row, dict) or set(row) - set(cols):
+            raise ValueError(f"sample {s}: values must be an object with keys from 'columns' only")
+        table["rows"][s] = {c: str(row.get(c, "") or "").strip() for c in cols}
+    return table
+
+
+def headless_confirm(project, samples, info, cfg):
+    """Headless counterpart of interactive(): the caller supplies the complete design, which is validated
+    exactly like the terminal flow before it is saved. Nothing is filled in automatically."""
+    fields = public_fields(info)
+    reference_cfg = cfg.get("reference_level")
+    extra = {"samples": list(samples),
+             "public_fields": {k: sorted(v) for k, v in sorted(fields.items())},
+             "sample_info": {s: info.get(s, {}) for s in samples},
+             "default_formula": cfg.get("design_formula", "~ condition"),
+             "config_reference_level": None if reference_cfg in (None, "ask") else reference_cfg}
+
+    def check(value):
+        table = _table_from_answer(value, samples)
+        formula = str(value.get("formula") or "").strip()
+        variables = V.design_formula(formula, table["columns"])
+        levels = sorted({r[variables[-1]] for r in table["rows"].values() if r.get(variables[-1])})
+        reference = value.get("reference")
+        if not reference:
+            raise ValueError("the reference (baseline) level must be chosen explicitly")
+        raw = value.get("contrasts")
+        contrasts = default_contrasts(levels, reference) if raw in (None, []) else [tuple(c) for c in raw]
+        if any(len(c) != 2 for c in contrasts):
+            raise ValueError("each contrast must be [numerator, denominator]")
+        problems = validate(table, formula, reference, contrasts)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return {"table": table, "formula": formula, "reference": reference, "contrasts": contrasts}
+
+    d = ui.HEADLESS.answer("design", "design.confirm", "Confirm the experimental design for DESeq2", extra=extra,
+                           validate=check)
+    ui.ok("design is valid")
+    show(d["table"])
+    save_confirmed(project, d["table"], d["formula"], d["reference"], d["contrasts"])
+    project.state.pop("design_draft", None)
+    project.save()
+    ui.ok("design confirmed and saved (counts/sample_metadata.tsv, counts/design.json)")
+    return True

@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from conftest import ROOT, have
+from conftest import ROOT, custom_organism_choice, have
 
 sys.path.insert(0, str(ROOT / "tests" / "data"))
 import make_synthetic  # noqa: E402
@@ -26,9 +26,10 @@ def run_until_counts(tmp_path, strand, paired, configured="auto", strand_answer=
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(f"reference_store: {tmp_path / 'store'}\ntrim_adapters: never\nstrandedness: {configured}\n")
     answers = ["1", "Lib", str(tmp_path / "projects"), "5", str(data / "fastq"), "", "1", "y",
-               "5", str(data / "genome.fa"), str(data / "annotation.gtf"), "Synthetic", "SYNTH1", "", "v1", "y",
+               custom_organism_choice(), str(data / "genome.fa"), str(data / "annotation.gtf"), "Synthetic", "SYNTH1", "", "v1", "y",
                "n", "1", "y",
-               "1", "1", "1", "1",      # data, fastq verification, raw QC, quality gate (trimming decided by config)
+               "1", "y",                # data + the samples are bulk RNA-seq
+               "1", "1", "1",           # fastq verification, raw QC, quality gate (trimming decided by config)
                "y",                     # continue with samples flagged REVIEW (<1M reads: expected for test data)
                "1", "1", "1", "1",      # trimming (skipped), reference, alignment, BAM QC
                "1", *strand_answer,     # strandedness
@@ -64,4 +65,7 @@ def test_wrong_strandedness_is_caught(tmp_path):
     assert "disagrees with inferred 'reverse'" in out
     assert state["strandedness"]["value"] == "forward"
     assert all(v["assigned_pct"] < 10 for v in stats.values())
-    assert "low assignment rate" in out
+    assert "low assignment rate" in out and "Main reason: outside the annotated genes" in " ".join(out.split())
+    assert "Share of read pairs" in out
+    for v in stats.values():
+        assert v["assigned"] <= v["input"] <= v["total"]

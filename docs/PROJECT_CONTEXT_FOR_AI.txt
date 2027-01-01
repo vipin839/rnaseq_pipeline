@@ -9,6 +9,10 @@ Size       : installable Python package + R scripts; 252 automated tests
 Document   : docs/PROJECT_CONTEXT_FOR_AI.txt — one self-contained description of the project:
              purpose, theory, architecture, workflow, usage, validation, history, limits, roadmap.
 
+STATUS OF THIS FILE: it describes version 1.1.x. For 1.2.0, CHANGELOG.md, docs/USER_GUIDE.md, docs/DEVELOPER_GUIDE.md,
+docs/HEADLESS_CONTRACT.md and docs/INSTALLATION.md are right where they differ (menus, installation, evidence for the reuse of
+results, project folders, report).
+
 HOW TO READ THIS FILE
   Part A  Purpose and scope ............................ what the tool is for, what it is not
   Part B  Scientific background (theory) ............... why every step exists

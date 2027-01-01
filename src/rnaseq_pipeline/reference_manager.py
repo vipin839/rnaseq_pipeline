@@ -1,15 +1,23 @@
 """Reference database manager: selection, download, validation, compatibility checks, HISAT2 index."""
+import fcntl
 import gzip
 import hashlib
+import json
 import os
 import re
 import shutil
 import signal
+import subprocess
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import PipelineError, UserAbort, net, runner, ui
+from urllib.parse import unquote
+
+from . import PipelineError, UserAbort, dependency_manager, net, runner, ui
 from . import config as C
+from .evidence import digest, write_json
 
 IUPAC = b"ACGTNacgtnRYKMSWBDHVrykmswbdhv-*"
 GTF_STRANDS = {"+", "-", "."}
@@ -76,12 +84,15 @@ def verify_checksum(path, expected):
 
 # ------------------------------ validation ------------------------------
 
+NO_BASE = b"NRYKMSWBDHVX-*. "
+
+
 def validate_fasta(path, fai_path=None):
     """Stream FASTA; return {names: [..], lengths: {..}, total_bp}. Raises PipelineError on format problems."""
     path = Path(path)
     if not path.exists() or path.stat().st_size == 0:
         raise PipelineError(f"genome FASTA missing or empty: {path}", stage="reference")
-    names, lengths, seen = [], {}, set()
+    names, lengths, seen, indexed = [], {}, set(), []
     cur, n = None, 0
     opener = gzip.open if path.name.endswith(".gz") else open
     with opener(path, "rb") as f:
@@ -97,7 +108,7 @@ def validate_fasta(path, fai_path=None):
                     raise PipelineError(f"duplicate sequence name in FASTA: {name}", stage="reference")
                 seen.add(name)
                 names.append(name)
-                cur, n = name, 0
+                cur, n, known = name, 0, False
             else:
                 if cur is None:
                     if line.strip():
@@ -109,6 +120,9 @@ def validate_fasta(path, fai_path=None):
                     raise PipelineError(f"invalid characters in FASTA sequence at line {lineno}",
                                         stage="reference", cause=repr(bytes(sorted(set(bad))[:5])))
                 n += len(line)
+                if not known and line.upper().strip(NO_BASE):
+                    known = True
+                    indexed.append(cur)
     if cur is not None:
         lengths[cur] = n
     if not names:
@@ -116,7 +130,8 @@ def validate_fasta(path, fai_path=None):
     zero = [k for k, v in lengths.items() if v == 0]
     if zero:
         raise PipelineError(f"FASTA has empty sequences: {zero[:5]}", stage="reference")
-    return {"names": names, "lengths": lengths, "total_bp": sum(lengths.values()), "n_sequences": len(names)}
+    return {"names": names, "lengths": lengths, "total_bp": sum(lengths.values()), "n_sequences": len(names),
+            "indexed": indexed}      # sequences with at least one A, C, G or T; HISAT2 leaves out the others
 
 
 ATTR_RE = re.compile(r'(\S+)\s+"([^"]*)"')
@@ -225,7 +240,7 @@ def stringtie_annotation(gtf, out):
     if not any(removed.values()):
         tmp.unlink()
         return gtf, {}
-    os.replace(tmp, out)
+    _install(tmp, out)
     return out, removed
 
 
@@ -290,8 +305,27 @@ def store_dir(cfg, ref):
 
 
 def custom_id(fasta, gtf):
-    h = hashlib.sha1(f"{Path(fasta).resolve()}|{Path(gtf).resolve()}".encode()).hexdigest()[:8]
-    return f"custom_{h}"
+    """Name of a custom reference in the store, from the contents of its files (never from names or paths)."""
+    return "custom_" + hashlib.sha256((digest(fasta) + digest(gtf)).encode()).hexdigest()[:24]
+
+
+@contextmanager
+def store_lock(base):
+    """One process at a time may change a reference in the shared store; others wait."""
+    base = Path(base)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    with open(base.parent / f".{base.name}.lock", "a+", encoding="utf-8") as fh:
+        told = False
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not told:
+                    ui.info(f"another pipeline process is preparing {base.name}; waiting for it to finish")
+                    told = True
+                time.sleep(1)
+        yield
 
 
 def packages_for(catalog, organism):
@@ -313,20 +347,207 @@ def _gunzip_to(src, dest, log_file):
         os.replace(tmp, dest)
 
 
+GFF_GENE_TYPES = {"gene", "ncRNA_gene", "pseudogene", "transposable_element_gene"}
+GFF_PREFIXES = ("gene:", "transcript:", "rna:", "mrna:", "mRNA:")
+
+
+def _gff_attrs(text):
+    """Attributes as written; a list is split at its commas before the escapes (%2C is part of a name) are decoded."""
+    out = {}
+    for part in text.strip().strip(";").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _gff_id(value):
+    for p in GFF_PREFIXES:
+        if value.startswith(p):
+            return value[len(p):]
+    return value
+
+
+def _gtf_attr(**kv):
+    return " ".join(f'{k} "{str(v).replace(chr(34), chr(39))}";' for k, v in kv.items() if v)
+
+
+GFF_PARTS = {"CDS", "five_prime_UTR", "three_prime_UTR", "UTR"}
+GFF_NOT_TRANSCRIPTS = GFF_PARTS | {"exon", "intron", "start_codon", "stop_codon", "polypeptide", "protein"}
+
+
+def gff3_to_gtf(src, dest):
+    """Convert a GFF3 annotation to the GTF that HISAT2, StringTie and featureCounts read (gene, transcript and exon
+    lines with gene_id, transcript_id, gene_name, gene_biotype). Two passes, because some providers (e.g. Gramene
+    maize) list exons before their transcripts; output is sorted by sequence (in file order) and position.
+
+    A transcript without exon lines gets its exons from its CDS and UTR lines (as gffread does). Contradictions
+    (bad coordinates, one transcript in two genes, an exon on another sequence or strand than its transcript) stop
+    the conversion. Returns counts of everything, also of what was left out."""
+    genes, tx, seq_order = {}, {}, {}
+
+    def stop(n, why):
+        raise PipelineError(f"the GFF3 annotation is contradictory in line {n}: {why}", stage="reference",
+                            remedy="nothing was converted; use another annotation, or report this file to its provider")
+
+    def lines():
+        with open(src, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                if line.startswith("##FASTA"):
+                    return
+                if line.startswith("#") or not line.strip():
+                    continue
+                f = line.rstrip("\r\n").split("\t")
+                if len(f) != 9:
+                    stop(n, f"{len(f)} columns instead of 9")
+                if not (f[3].isdigit() and f[4].isdigit() and 1 <= int(f[3]) <= int(f[4])):
+                    stop(n, f"impossible position {f[3]}-{f[4]}")
+                f[6] = f[6] if f[6] in "+-" else "."
+                yield n, f, _gff_attrs(f[8])
+
+    def parents(a):
+        return [_gff_id(unquote(x.strip())) for x in a.get("Parent", "").split(",") if x.strip()]
+
+    for n, f, a in lines():
+        seq_order.setdefault(f[0], len(seq_order))
+        if "ID" not in a or f[2] in GFF_NOT_TRANSCRIPTS:
+            continue
+        fid = _gff_id(unquote(a["ID"]))
+        if f[2] in GFF_GENE_TYPES:
+            old = genes.get(fid)
+            if old:                                    # one gene in several lines: allowed if they belong together
+                if (old["f"][0], old["f"][6]) != (f[0], f[6]):
+                    stop(n, f"gene {fid} is also on {old['f'][0]} ({old['f'][6]})")
+                old["f"][3], old["f"][4] = (str(x) for x in (min(int(old["f"][3]), int(f[3])),
+                                                             max(int(old["f"][4]), int(f[4]))))
+                continue
+            genes[fid] = {"f": f, "name": unquote(a.get("Name") or a.get("gene_name") or ""),
+                          "biotype": unquote(a.get("biotype") or a.get("gene_biotype") or a.get("gene_type") or "")}
+        elif "Parent" in a:
+            t = tx.setdefault(fid, {"f": f, "parents": [], "n": n})
+            if (t["f"][0], t["f"][6]) != (f[0], f[6]):
+                stop(n, f"transcript {fid} is also on {t['f'][0]} ({t['f'][6]})")
+            t["parents"] += parents(a)
+
+    def roots(pid, seen=()):
+        """Genes above a feature; transcripts can be nested (miRNA in a primary transcript in a gene)."""
+        if pid in tx and pid not in seen:
+            return set().union(*(roots(x, (*seen, pid)) for x in tx[pid]["parents"])) if tx[pid]["parents"] else set()
+        return {pid} if pid in genes else set()
+
+    for tid, t in tx.items():
+        found = roots(tid)
+        if len(found) > 1:
+            stop(t["n"], f"transcript {tid} belongs to several genes ({', '.join(sorted(found)[:3])})")
+        t["gene"] = found.pop() if found else None
+    recs, n_ex, orphans, has_exon, parts = [], 0, 0, set(), {}
+
+    def attrs_for(gene_id, tid=None):
+        g = genes.get(gene_id, {})
+        name = g.get("name", "")
+        return _gtf_attr(gene_id=gene_id, transcript_id=tid, gene_name=name if name and name != gene_id else "",
+                         gene_biotype=g.get("biotype", ""))
+
+    def owner(pid, f, n):
+        """(gene, transcript) a part belongs to, or None."""
+        if pid in tx and tx[pid]["gene"] is not None:
+            above, gid, tid = tx[pid]["f"], tx[pid]["gene"], pid
+        elif pid in genes:                             # attached directly to a gene (single-transcript genes)
+            above, gid, tid = genes[pid]["f"], pid, pid + ".t1"
+        else:
+            return None
+        if (above[0], above[6]) != (f[0], f[6]):
+            stop(n, f"{f[2]} on {f[0]} ({f[6]}) belongs to {pid} on {above[0]} ({above[6]})")
+        return gid, tid
+
+    for gid, g in genes.items():
+        f = g["f"]
+        recs.append((seq_order[f[0]], int(f[3]), 0, f[:2] + ["gene"] + f[3:8] + [attrs_for(gid)]))
+    for tid, t in tx.items():
+        if t["gene"] is not None:
+            f = t["f"]
+            recs.append((seq_order[f[0]], int(f[3]), 1, f[:2] + ["transcript"] + f[3:8] + [attrs_for(t["gene"], tid)]))
+    for n, f, a in lines():
+        if f[2] != "exon" and f[2] not in GFF_PARTS:
+            continue
+        for pid in parents(a) or [""]:
+            own = owner(pid, f, n)
+            if own is None:
+                orphans += f[2] == "exon"
+            elif f[2] == "exon":
+                recs.append((seq_order[f[0]], int(f[3]), 2, f[:2] + ["exon"] + f[3:8] + [attrs_for(*own)]))
+                has_exon.add(own)
+                n_ex += 1
+            else:
+                parts.setdefault(own, []).append((int(f[3]), int(f[4]), f))
+    from_cds = 0
+    for own, found in parts.items():
+        if own in has_exon:
+            continue
+        joined = []
+        for x, y, f in sorted(found, key=lambda p: p[:2]):
+            if joined and x <= joined[-1][1] + 1:      # CDS and UTR of one exon touch each other
+                joined[-1][1] = max(joined[-1][1], y)
+            else:
+                joined.append([x, y, f])
+        for x, y, f in joined:
+            recs.append((seq_order[f[0]], x, 2, [f[0], f[1], "exon", str(x), str(y), ".", f[6], ".", attrs_for(*own)]))
+            n_ex += 1
+        has_exon.add(own)
+        from_cds += 1
+    recs.sort(key=lambda r: (r[0], r[1], r[2]))
+    tmp = Path(str(dest) + ".part")
+    with open(tmp, "w", encoding="utf-8") as out:
+        out.write("#!converted from GFF3 by rnaseq-pipeline\n")
+        for r in recs:
+            out.write("\t".join(r[3]) + "\n")
+    os.replace(tmp, dest)
+    return {"genes": len(genes), "transcripts": sum(1 for t in tx.values() if t["gene"] is not None),
+            "exons": n_ex, "orphan_exons": orphans, "transcripts_without_gene": sum(t["gene"] is None for t in tx.values()),
+            "transcripts_with_exons_from_cds": from_cds, "genes_without_exons": len(genes) - len({g for g, _ in has_exon})}
+
+
+def _content_record(paths, part):
+    return paths.checksums / f"{part}.content.json"
+
+
+def _unchanged(paths, part, dest):
+    """True if the prepared file still has the content it was accepted with. References prepared by older versions
+    have no such record of their own; their manifest holds a SHA-256."""
+    try:
+        recorded = json.loads(_content_record(paths, part).read_text(encoding="utf-8"))["sha256"]
+    except (OSError, ValueError, KeyError):
+        man = C.load_yaml(paths.manifest) if paths.manifest.exists() else {}
+        recorded = (((man or {}).get("sha256") or {}).get(part) or {}).get("sha256")
+    return bool(recorded) and dest.is_file() and digest(dest) == recorded
+
+
+def _aside(path):
+    """Move a file that no longer matches its record out of the way (never deleted)."""
+    target = path.with_name(f"{path.name}.changed.{datetime.now():%Y%m%d%H%M%S}.{os.getpid()}")
+    os.replace(path, target)
+    ui.warn(f"{path.name} differs from the file this reference was prepared from; kept as {target.name}")
+
+
 def acquire(ref, paths, log_file):
-    """Download (catalog) or link (custom) genome + GTF into the store."""
-    for d in (paths.genome.parent, paths.gtf.parent, paths.checksums, paths.logs, paths.transcripts.parent):
-        d.mkdir(parents=True, exist_ok=True)
+    """Download (catalog) or link (custom) genome + GTF into the store. A file already there is used only if its
+    content is the recorded one."""
+    if not runner.DRY_RUN:
+        for d in (paths.genome.parent, paths.gtf.parent, paths.checksums, paths.logs, paths.transcripts.parent):
+            d.mkdir(parents=True, exist_ok=True)
     record = {}
     if ref["kind"] == "catalog":
         pkg = ref["package"]
         for part, dest in (("genome", paths.genome), ("annotation", paths.gtf)):
             url = pkg[part]["url"]
             gz = paths.checksums.parent / "downloads" / Path(url).name
-            if dest.exists():
-                ui.skipped(f"{part}: already prepared ({dest})")
-                record[part] = {"url": url, "path": str(dest)}
-                continue
+            record[part] = {"url": url, "path": str(dest)}
+            if not runner.DRY_RUN and dest.exists():
+                if _unchanged(paths, part, dest):
+                    ui.skipped(f"{part}: already prepared, content verified ({dest})")
+                    write_json(_content_record(paths, part), {"sha256": digest(dest), "url": url})
+                    continue
+                _aside(dest)
             exp = expected_checksum(pkg, part, Path(url).name)
             net.download(url, gz, stage="reference", log_file=log_file)
             if not runner.DRY_RUN:
@@ -337,41 +558,64 @@ def acquire(ref, paths, log_file):
                     raise PipelineError(f"{part} download failed checksum verification", stage="reference",
                                         cause=f"file kept as {bad}", remedy="re-run reference preparation")
                 (paths.checksums / f"{part}.checksum.txt").write_text(
-                    f"file: {gz.name}\nprovider_checksum: {exp}\nverified: {ok}\nsha256: {net_sha256(gz)}\n")
+                    f"file: {gz.name}\nprovider_checksum: {exp}\nverified: {ok}\nsha256: {digest(gz)}\n")
                 ui.ok(f"{part} checksum " + ("verified against provider" if ok else "not published; SHA-256 recorded"))
-            _gunzip_to(gz, dest, log_file)
-            record[part] = {"url": url, "path": str(dest), "checksum": str(exp)}
+            record[part]["checksum"] = str(exp)
+            if part == "annotation" and pkg[part].get("format") == "gff3":
+                raw = dest.with_name("annotation.gff3")
+                _gunzip_to(gz, raw, log_file)
+                if runner.DRY_RUN:
+                    continue
+                stats = gff3_to_gtf(raw, dest)
+                if not stats["exons"]:
+                    dest.unlink()
+                    raise PipelineError("the GFF3 annotation contains no usable exons", stage="reference",
+                                        cause=f"{stats}", remedy="choose another annotation for this genome")
+                ui.ok(f"annotation converted from GFF3: {stats['genes']} genes, {stats['transcripts']} transcripts, "
+                      f"{stats['exons']} exons")
+                left = [f"{stats[k]} {what}" for k, what in (
+                    ("orphan_exons", "exon(s) without a known transcript were left out"),
+                    ("transcripts_without_gene", "transcript(s) without a known gene were left out"),
+                    ("transcripts_with_exons_from_cds", "transcript(s) had no exon lines; their CDS and UTR lines were used"),
+                    ("genes_without_exons", "gene(s) have no exon and cannot be counted")) if stats[k]]
+                if left:
+                    ui.warn("annotation: " + "; ".join(left))
+                record[part]["converted_from"] = "gff3"
+                record[part]["conversion"] = stats
+            else:
+                _gunzip_to(gz, dest, log_file)
+            if not runner.DRY_RUN:
+                write_json(_content_record(paths, part), {"sha256": digest(dest), "url": url})
         if pkg.get("transcripts"):
             record["transcripts"] = {"url": pkg["transcripts"]["url"], "downloaded": False,
                                      "note": "optional; not required for HISAT2/featureCounts in v1"}
     else:
         for part, src, dest in (("genome", ref["fasta"], paths.genome), ("annotation", ref["gtf"], paths.gtf)):
             src = Path(src)
-            if dest.exists() or dest.is_symlink():
-                record[part] = {"path": str(dest), "source_file": str(src)}
-                continue
-            if src.name.endswith(".gz"):
-                _gunzip_to(src, dest, log_file)
-            else:
-                dest.symlink_to(src.resolve())
             record[part] = {"path": str(dest), "source_file": str(src)}
-            if not runner.DRY_RUN:
-                (paths.checksums / f"{part}.checksum.txt").write_text(f"sha256: {net_sha256(src)}\n")
-        if ref.get("external_index") and not index_files(paths.index_prefix):
-            paths.index_dir.mkdir(parents=True, exist_ok=True)
-            for f in index_files(ref["external_index"]) or []:
-                suffix = f.name[len(Path(ref["external_index"]).name):]
-                (paths.index_dir / f"genome{suffix}").symlink_to(f.resolve())
-            record["index"] = {"external_prefix": ref["external_index"]}
+            if runner.DRY_RUN:
+                continue
+            if not src.exists():
+                raise PipelineError(f"the {part} file is no longer there: {src}", stage="reference",
+                                    remedy="restore it, or choose the reference again")
+            recorded = _content_record(paths, part).exists() or paths.manifest.exists()
+            if dest.exists() and os.path.samefile(src, dest):
+                if recorded and not _unchanged(paths, part, dest):
+                    raise PipelineError(f"the {part} of this prepared reference was changed after it was prepared: "
+                                        f"{dest}", stage="reference",
+                                        remedy="restore the original file, or choose the changed files as a new "
+                                               "custom reference")
+            elif not (dest.is_file() and not dest.is_symlink() and _unchanged(paths, part, dest)):
+                if dest.is_symlink():
+                    dest.unlink()
+                elif dest.exists():
+                    _aside(dest)
+                if src.name.endswith(".gz"):
+                    _gunzip_to(src, dest, log_file)
+                else:
+                    dest.symlink_to(src.resolve())
+            write_json(_content_record(paths, part), {"sha256": digest(dest), "source_sha256": digest(src)})
     return record
-
-
-def net_sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 # ------------------------------ preparation ------------------------------
@@ -388,34 +632,152 @@ def index_files(prefix):
 
 
 def index_valid(prefix, fasta_names):
+    """Quick structural check: all parts present and the sequence names are those of the genome. HISAT2 leaves out
+    sequences without any A, C, G or T; fasta_names must not contain those."""
     files = index_files(prefix)
     if not files or any(f.stat().st_size == 0 for f in files):
         return False, "index files missing or empty"
-    out = runner.tool_output(["hisat2-inspect", "-n", str(prefix)], timeout=600)
-    if out is None:
+    code, out = runner.tool_run(["hisat2-inspect", "-n", str(prefix)], timeout=600)
+    if code != 0:
         return False, "hisat2-inspect failed"
-    names = {l.split()[0] for l in out.splitlines() if l.strip()}
+    names = {l.split()[0] for l in out.splitlines() if l.strip() and not l.startswith("Warning:")}
     if fasta_names is not None and names != set(fasta_names):
         return False, f"index sequences ({len(names)}) differ from genome FASTA ({len(fasta_names)})"
     return True, f"{len(names)} sequences"
 
 
+_ACGT = bytes(c if c in b"ACGT" else ord("N") for c in bytes(range(256)).upper())
+
+
+def sequence_digests(stream):
+    """{name: (length, SHA-256 of the sequence)} of a FASTA byte stream, as HISAT2 stores it: capital A, C, G, T,
+    everything else N. Sequences of N only are left out (HISAT2 does not index them)."""
+    out, name, h, n, known = {}, None, None, 0, False
+    for line in stream:
+        if line.startswith(b">"):
+            if name is not None and known:
+                out[name] = (n, h.hexdigest())
+            name, h, n, known = line[1:].split()[0].decode(), hashlib.sha256(), 0, False
+        elif name is not None:
+            seq = line.strip().translate(_ACGT)
+            h.update(seq)
+            n += len(seq)
+            known = known or seq.strip(b"N") != b""
+    if name is not None and known:
+        out[name] = (n, h.hexdigest())
+    return out
+
+
+def _splice_set(lines):
+    out = set()
+    for line in lines:
+        c = line.rstrip("\n").split("\t")
+        if len(c) == 4:
+            out.add((c[0].split()[0], c[1], c[2], c[3]))
+    return out
+
+
+def inspect_index(prefix, genome, splice_sites):
+    """Prove what an index of unknown origin was built from, by reading the sequence and splice sites back out of it.
+    Returns (problem or None, splice sites in index: bool)."""
+    proc = subprocess.Popen(["hisat2-inspect", str(prefix)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, env=runner.child_env())
+    try:
+        indexed = sequence_digests(proc.stdout)
+    finally:
+        proc.stdout.close()
+        code = proc.wait()
+    if code != 0:
+        return "hisat2-inspect cannot read the index", False
+    with open(genome, "rb") as f:
+        expected = sequence_digests(f)
+    if indexed != expected:
+        diff = sorted(k for k in indexed.keys() | expected.keys() if indexed.get(k) != expected.get(k))
+        return f"the index was built from another genome sequence (differs in {len(diff)} sequence(s), e.g. " \
+               f"{', '.join(diff[:3])})", False
+    code, text = runner.tool_run(["hisat2-inspect", "--ss", str(prefix)], timeout=3600)
+    inside = _splice_set((text or "").splitlines()) if code == 0 else set()
+    if inside:
+        with open(splice_sites, encoding="utf-8") as f:
+            if inside != _splice_set(f):
+                return "the splice sites in the index are not those of this annotation", True
+    return None, bool(inside)
+
+
+def _recipe(paths, use_ss, extra_args):
+    return {"genome": digest(paths.genome), "splice_sites": digest(paths.splice_sites) if use_ss else None,
+            "exons": digest(paths.exons) if use_ss else None, "extra_args": [str(x) for x in extra_args]}
+
+
+def record_index(folder, recipe, provenance):
+    files = index_files(folder / "genome")
+    write_json(folder / "build.json", {"recipe": recipe, "provenance": provenance,
+                                       "hisat2": dependency_manager.version_of("hisat2-build"),
+                                       "files": {f.name: digest(f) for f in files}})
+
+
+def index_problem(folder, paths, extra_args, use_ss):
+    """Why the index in `folder` cannot serve this request, or None. use_ss None: either kind will do.
+    A record is only ever written by a build here or after the contents were read back and compared."""
+    files = index_files(folder / "genome")
+    if not files:
+        return "no complete index"
+    try:
+        built = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        built = None
+    if built is None:
+        if extra_args:
+            return "it is not known with which options it was built"
+        ui.running(f"checking where the index {folder.name} comes from (reading its sequences back)")
+        why, has_ss = inspect_index(folder / "genome", paths.genome, paths.splice_sites)
+        if why:
+            return why
+        record_index(folder, _recipe(paths, has_ss, []), "sequences and splice sites read back and compared")
+        built = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+    if {f.name: digest(f) for f in files} != built.get("files"):
+        return "index files were changed after they were made"
+    has_ss = built["recipe"]["splice_sites"] is not None
+    if built["recipe"] != _recipe(paths, has_ss, extra_args):
+        return "it was built from other sequences, splice sites or options"
+    if use_ss is not None and has_ss != use_ss:
+        return "splice sites are " + ("in" if has_ss else "not in") + " the index, the setting asks for the opposite"
+    return None
+
+
 BUILD_RETRY_SIGNALS = (signal.SIGSEGV, signal.SIGBUS, signal.SIGABRT)
 
 
+def extract_splice_sites(paths, log_file):
+    """Splice sites and exons of the present annotation (replaced only if they differ)."""
+    for script, dest, what in (("hisat2_extract_splice_sites.py", paths.splice_sites, "known splice sites"),
+                               ("hisat2_extract_exons.py", paths.exons, "exons")):
+        tmp = dest.with_name(dest.name + ".part")
+        runner.run([script, paths.gtf], stage="reference", stdout_file=tmp, log_file=log_file,
+                   description=f"Extracting {what} from GTF")
+        if not runner.DRY_RUN:
+            _install(tmp, dest)
+
+
+def _install(tmp, dest):
+    """Move a finished file into the shared store, leaving an identical one untouched (other projects record it)."""
+    if dest.is_file() and digest(tmp) == digest(dest):
+        tmp.unlink()
+    else:
+        os.replace(tmp, dest)
+
+
 def build_index(paths, fa_info, threads, mem_gb, use_ss, log_file, extra_args=()):
-    """Build HISAT2 index into a temp dir, validate, then move into place."""
-    runner.run(["hisat2_extract_splice_sites.py", paths.gtf], stage="reference", stdout_file=paths.splice_sites,
-               log_file=log_file, description="Extracting known splice sites from GTF")
-    runner.run(["hisat2_extract_exons.py", paths.gtf], stage="reference", stdout_file=paths.exons,
-               log_file=log_file, description="Extracting exons from GTF")
+    """Build HISAT2 index into a temp dir, validate, then move into place. Returns whether splice sites are in it."""
+    if not runner.DRY_RUN and not paths.splice_sites.exists():
+        extract_splice_sites(paths, log_file)
     if not runner.DRY_RUN and paths.splice_sites.stat().st_size == 0:
         ui.warn("no splice sites in this annotation (normal for bacteria / single-exon genomes)")
         if use_ss:
             # hisat2-build aborts on an empty --ss file; a plain index is correct when there are no introns
             ui.info("building a plain HISAT2 index (no --ss/--exon)")
             use_ss = False
-    tmp = paths.index_dir.with_name("index.building")
+    tmp = paths.index_dir.with_name(paths.index_dir.name + ".building")
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
@@ -427,7 +789,7 @@ def build_index(paths, fa_info, threads, mem_gb, use_ss, log_file, extra_args=()
     res = runner.run(cmd, stage="reference", log_file=log_file, check=False,
                      description="Building HISAT2 index (this can take a long time for large genomes)")
     if runner.DRY_RUN:
-        return
+        return use_ss
     sig = runner.signal_of(res.returncode)
     if sig in BUILD_RETRY_SIGNALS and threads > 1:
         # hisat2-build 2.2.x occasionally crashes in its multithreaded phase (~0.6% of builds here; 0 of 395
@@ -449,15 +811,17 @@ def build_index(paths, fa_info, threads, mem_gb, use_ss, log_file, extra_args=()
                                     "this CPU" if "SIGILL" in meaning else
                                     "free memory (see the RAM estimate above) or disk space, then resume; the "
                                     "partial index is never used"))
-    ok, why = index_valid(tmp / "genome", fa_info["names"])
+    ok, why = index_valid(tmp / "genome", fa_info.get("indexed", fa_info["names"]))
     if not ok:
         raise PipelineError(f"built HISAT2 index failed validation: {why}", stage="reference",
                             remedy=f"see {log_file}; check RAM/disk")
+    record_index(tmp, _recipe(paths, use_ss, extra_args), "built by this pipeline")
     if paths.index_dir.exists():
-        old = paths.index_dir.with_name(f"index.old.{datetime.now():%Y%m%d%H%M%S}")
+        old = paths.index_dir.with_name(f"{paths.index_dir.name}.old.{datetime.now():%Y%m%d%H%M%S}")
         os.replace(paths.index_dir, old)
         ui.info(f"previous index moved aside to {old}")
     os.replace(tmp, paths.index_dir)
+    return use_ss
 
 
 def index_ram_needed_gb(genome_bp, use_ss):
@@ -489,7 +853,7 @@ def gtf_to_bed12(gtf, bed, feature_type="exon"):
             starts = ",".join(str(s - start) for s, _ in ex)
             out.write(f"{chrom}\t{start}\t{end}\t{tid}\t0\t{strand if strand in '+-' else '+'}\t{start}\t{end}"
                       f"\t0\t{len(ex)}\t{sizes},\t{starts},\n")
-    os.replace(tmp, bed)
+    _install(tmp, Path(bed))
     return len(tx)
 
 
@@ -624,6 +988,36 @@ def suggest_feature_type(counts, configured):
 
 def prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_type=None, confirm_ram=None,
             dry_run=False):
+    """Prepare a reference in the shared store, holding its lock (see _prepare for the arguments and result)."""
+    ref = dict(ref)
+    args = cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_type, confirm_ram, dry_run
+    if dry_run:
+        return _prepare(ref, *args)
+    source = {}
+    if ref["kind"] == "custom":
+        # The files the user chose are looked at again each time: if their content changed, this is another reference
+        # with its own folder, and results of other projects keep the one they were made with.
+        source = {"source_fasta": str(ref.get("source_fasta") or ref["fasta"]),
+                  "source_gtf": str(ref.get("source_gtf") or ref["gtf"])}
+        ref.update(fasta=source["source_fasta"], gtf=source["source_gtf"])
+        for f in source.values():
+            if not Path(f).is_file():
+                raise PipelineError(f"the reference file is no longer there: {f}", stage="reference",
+                                    remedy="restore it, or choose the reference again")
+        ref["id"] = custom_id(ref["fasta"], ref["gtf"])
+        ref["store"] = str(Path(ref["store"]).parent / ref["id"])
+        source.update(id=ref["id"], store=ref["store"])
+    with store_lock(ref["store"]):
+        manifest, info = _prepare(ref, *args)
+    if source and custom_id(ref["fasta"], ref["gtf"]) != ref["id"]:
+        raise PipelineError("the reference files changed while they were being prepared", stage="reference",
+                            remedy="wait until they are complete, then run this step again")
+    info["state"].update(source)
+    return manifest, info
+
+
+def _prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_type=None, confirm_ram=None,
+            dry_run=False):
     """Acquire, validate and index a reference in the shared store.
 
     on_feature_type(alt, why, counts) -> bool   asked when the annotation has no usable counting feature
@@ -680,18 +1074,48 @@ def prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_ty
     runner.run(["samtools", "faidx", paths.genome], stage="reference", log_file=log_file,
                description="Indexing FASTA")
     bed_feature = ftype if counts.get("exon", 0) < counts.get("gene", 0) * 0.9 else "exon"
+    if bed_feature != "exon":     # another project may use the same annotation with its exons
+        paths.bed12 = paths.bed12.with_name(f"annotation.{bed_feature}.bed12")
     n_tx = gtf_to_bed12(paths.gtf, paths.bed12, bed_feature)
     ui.ok(f"BED12 written for strandedness inference ({n_tx:,} {bed_feature} features)")
 
     setting = cfg["hisat2_build"]["use_splice_sites_in_index"]
-    use_ss = (index_ram_needed_gb(fa["total_bp"], True) <= ram_available_gb * 0.9) if setting == "auto" \
-        else bool(setting)
-    ok, why_idx = index_valid(paths.index_prefix, fa["names"])
-    previous = C.load_yaml(paths.manifest) if paths.manifest.exists() else {}
-    if ok and paths.splice_sites.exists():
-        use_ss = bool(previous.get("index", {}).get("splice_sites_in_index", False))
-        ui.skipped(f"existing HISAT2 index is valid ({why_idx}); not rebuilding")
+    extra = [str(x) for x in cfg["hisat2_build"].get("extra_args", [])]
+    extract_splice_sites(paths, log_file)
+    no_introns = paths.splice_sites.stat().st_size == 0
+    wanted = None if setting == "auto" else bool(setting) and not no_introns
+    folders = [d for d in [paths.base / "index", *sorted(paths.base.glob("index-*"))]
+               if not d.name.endswith((".building",)) and ".old." not in d.name]
+    if ref.get("external_index"):
+        paths.index_dir = paths.base / "index-imported"
+        if not index_files(paths.index_dir / "genome"):
+            paths.index_dir.mkdir(parents=True, exist_ok=True)
+            for f in index_files(ref["external_index"]) or []:
+                (paths.index_dir / f"genome{f.name[len(Path(ref['external_index']).name):]}").symlink_to(f.resolve())
+        folders = [paths.index_dir, *[d for d in folders if d != paths.index_dir]]
+        record["index"] = {"external_prefix": ref["external_index"]}
+    chosen = None
+    for d in folders:
+        why = index_problem(d, paths, extra, wanted)
+        if why is None:
+            chosen = d
+            break
+        if index_files(d / "genome"):
+            ui.info(f"existing index {d.name} is not used: {why}")
+    if chosen:
+        paths.index_dir = chosen
+        built = json.loads((chosen / "build.json").read_text(encoding="utf-8"))
+        use_ss = built["recipe"]["splice_sites"] is not None
+        ui.skipped(f"existing HISAT2 index matches this genome, annotation and options ({chosen.name}); not rebuilding")
     else:
+        use_ss = wanted if wanted is not None else (
+            index_ram_needed_gb(fa["total_bp"], True) <= ram_available_gb * 0.9 and not no_introns)
+        if any(index_files(d / "genome") for d in folders):
+            # projects that used the existing index keep it; this request gets its own folder
+            name = hashlib.sha256(json.dumps(_recipe(paths, use_ss, extra), sort_keys=True).encode()).hexdigest()[:12]
+            paths.index_dir = paths.base / f"index-{name}"
+        else:
+            paths.index_dir = paths.base / "index"
         need = index_ram_needed_gb(fa["total_bp"], use_ss)
         ui.info(f"HISAT2 index build: splice sites in index = {use_ss} (est. RAM {need:.1f} GB; "
                 f"available {ram_available_gb} GB)")
@@ -701,22 +1125,13 @@ def prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_ty
             ui.warn("estimated RAM exceeds available memory; the build may fail or swap heavily")
             if confirm_ram is not None and not confirm_ram(need, ram_available_gb):
                 raise UserAbort("index build cancelled")
-        build_index(paths, fa, threads, mem_gb, use_ss, log_file, cfg["hisat2_build"].get("extra_args", []))
-        ok, why_idx = index_valid(paths.index_prefix, fa["names"])
-        if not ok:
-            raise PipelineError(f"HISAT2 index invalid after build: {why_idx}", stage="reference")
-        ui.ok(f"HISAT2 index built and validated ({why_idx})")
+        use_ss = build_index(paths, fa, threads, mem_gb, use_ss, log_file, extra)
+        built = json.loads((paths.index_dir / "build.json").read_text(encoding="utf-8"))
+        ui.ok("HISAT2 index built and validated")
+    paths.index_prefix = paths.index_dir / "genome"
 
-    ui.running("Computing SHA-256 of genome and annotation (once; recorded for reproducibility)")
-    checksums = {}
-    prev = (previous or {}).get("sha256") or {}
-    for label, fpath in (("genome", paths.genome), ("annotation", paths.gtf)):
-        st = Path(fpath).stat()
-        old = prev.get(label) or {}
-        if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns:
-            checksums[label] = old
-        else:
-            checksums[label] = {"sha256": net_sha256(fpath), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    checksums = {label: {"sha256": digest(f), "size": Path(f).stat().st_size, "mtime_ns": Path(f).stat().st_mtime_ns}
+                 for label, f in (("genome", paths.genome), ("annotation", paths.gtf))}
     manifest = {
         "sha256": checksums,
         "organism": ref.get("organism"), "source": ref.get("source"), "genome_assembly": ref.get("assembly"),
@@ -727,6 +1142,7 @@ def prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_ty
                        "counted_features": gtf["exons"], "feature_type": ftype,
                        "feature_types": gtf["feature_types"], "header_build": gtf["header_build"]},
         "index": {"prefix": str(paths.index_prefix), "status": "valid", "splice_sites_in_index": use_ss,
+                  "recipe": built["recipe"], "provenance": built["provenance"], "files": built["files"],
                   "splice_sites_file": str(paths.splice_sites), "exons_file": str(paths.exons)},
         "compatibility": {"errors": errors, "warnings": warns, "override": bool(ref.get("override_compatibility"))},
         "store": str(paths.base),
@@ -743,6 +1159,22 @@ def prepare(ref, cfg, threads, mem_gb, ram_available_gb, log_file, on_feature_ty
                       "stringtie_gtf": str(st_gtf),
                       "genes": gtf["genes"], "genome_bp": fa["total_bp"]}}
     return manifest, info
+
+
+def projects_using(folder, projects):
+    """Names of the projects whose files or settings lead into this folder of the shared store."""
+    folder, users = Path(folder).resolve(), []
+    for d in projects:
+        try:
+            text = (d / "project.json").read_text(encoding="utf-8")
+            store = (json.loads(text).get("reference") or {}).get("store")
+        except (OSError, ValueError, AttributeError):
+            users.append(f"{d.name} (its project file cannot be read)")
+            continue
+        links = [x.resolve() for x in (d / "reference").glob("*/*") if x.is_symlink()]
+        if (store and Path(store).expanduser().resolve() == folder) or any(x.is_relative_to(folder) for x in links):
+            users.append(d.name)
+    return users
 
 
 def scan_store(store_root):

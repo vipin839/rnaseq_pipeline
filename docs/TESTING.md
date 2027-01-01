@@ -4,26 +4,35 @@
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/unit tests/security tests/failure        # fast (~15 s); tests that need tools skip themselves
-pytest tests                                          # everything (~6 min) — needs the scientific tools
-RNASEQ_PACKAGING_TESTS=1 pytest tests/packaging       # clean-install tests (build wheel, venv, pipx)
-ruff check src tests                                   # static analysis
+pytest tests/unit tests/security tests/failure        # under a minute; tests that need tools skip themselves
+RNASEQ_PACKAGING_TESTS=1 pytest tests/packaging       # clean installations (needs PyPI)
+ruff check src tests benchmarks packaging
+# with the scientific programs; 12 cores and pytest-xdist: about 6 minutes, one core: about an hour
+pytest tests/integration -n 6 --dist loadscope --ignore tests/integration/test_stage_matrix.py --junitxml a.xml
+pytest tests/integration/test_stage_matrix.py -n 6 --junitxml b.xml
+python tests/verification_table.py docs "Ubuntu 24.04, Python 3.12" fast.xml a.xml b.xml       # docs/verification_results.*
+packaging/acceptance.sh ~/.local/bin/rnaseq-pipeline /tmp/new_folder PACKAGE.whl               # one installed copy
+python benchmarks/fault_study.py /tmp/faults                                                    # fault experiment
 ```
 
 Tools are found from `$RNASEQ_TOOLS_BIN` (the `bin/` of the tools environment), then `~/miniforge3/envs/rnaseq-tools/bin`,
-then `PATH`. R is found from `$RNASEQ_RSCRIPT`, then `~/miniforge3/envs/rnaseq-r/bin/Rscript`, then `PATH`.
+then `PATH`. R is found from `$RNASEQ_RSCRIPT`, then `~/miniforge3/envs/rnaseq-r/bin/Rscript`, then `PATH`. The tests
+use the source folder; that an *installed* copy works is shown only by `tests/packaging` and `acceptance.sh`.
 
 ## What the suites prove
 
-| Suite | Tests | What it establishes |
-|---|---|---|
-| `tests/unit` | 136 | validators, config rules, FASTQ validator, pairing, GEO parsing, count-matrix checks, design validation (replicates, confounding, formulas), checkpoint fingerprints, strandedness calls, reference compatibility, bacterial CDS detection, NCBI package building, store scanning, single-cell detection, featureCounts reconciliation, DESeq2 threshold-set re-derivation, manifest fingerprints, tool/RAM pre-flights, R/environment discovery, CPU-incompatible builds (SIGILL) and CPU-aware environment files, release consistency |
-| `tests/security` | 8 | credentials never reach project configs, snapshots, logs, terminal or error messages; older projects are cleaned on open |
-| `tests/failure` | 39 | missing tool, pipefail, empty arguments, no shell expansion, timeout, Ctrl-C, **SIGTERM/SIGHUP stop child processes**, validation pool stops at once, corrupted/truncated BAM, insufficient disk, invalid thresholds, R rejects bad designs, downloads (404, unreachable, empty, wrong size, wrong MD5, resume, restart when resume unsupported, never overwrite), pilot streaming retries/truncation, intermittent hisat2-build crash retried single-threaded (OOM never retried), ENA→SRA fallback without mixing mates |
-| `tests/integration` | 82 | the **real interactive CLI** on a synthetic dataset with known truth (16 DE genes): every stage, trimming, strandedness, truth recovery, report/manifest content, no credentials in project, resume without recomputation, dry run, corrupted FASTQ stops the run, an **18-scenario resume-invalidation matrix** (settings changes, corrupted/deleted outputs, edited metadata/results, strandedness and trimming decisions), a changed reference file, a real kill during alignment followed by a resume through the CLI, failure injection (outdated tool, read-only project, low memory, R killed, missing R package), count matrix rebuilt in a moved project, report tampering detection, DESeq2 results re-derived independently (swapped direction, dropped gene, size factor, baseMean, padj), plot data reconciled with the results (volcano, MA, heatmaps, library sizes, correlation), per-sample report numbers re-derived from tool outputs, report check after the project moved, `--validate-project` PASS on a finished project and FAIL after a one-read edit, `--check` mini-job (200/200 pairs counted); plus unstranded / forward / single-end libraries and a deliberately wrong strandedness setting |
-| `tests/packaging` | 8 | the built wheel installed into a fresh venv and with pipx, run with an empty HOME and minimal PATH from `~`, `/tmp` and a directory with spaces; package data present; `--check` fails cleanly without tools; the package directory is never written to |
+| Suite | What it establishes |
+|---|---|
+| `tests/unit` | rules and parsers; menus in a real terminal of 60–120 columns; report; setup, lock files; project records; every test named in the verification matrix exists |
+| `tests/security` | keys and addresses never reach projects, logs, messages or bundles |
+| `tests/failure` | missing programs, broken pipes, signals, full disk (a real 1 MB disk), competing sessions, downloads that stall, break off or deliver something else |
+| `tests/integration/test_end_to_end.py` | the real command on simulated reads with known truth; what a change makes invalid; manipulated results are found |
+| `tests/integration/test_stage_matrix.py` | for the 15 steps: missing, cut or changed result; for 11 programs: failure, silence, stop, then the same results; forced repeats; exchanged reads |
+| `tests/integration/test_deseq2_evidence.py`, `test_reference_identity.py`, `test_library_types.py` | independent check of DESeq2; identity of genome, annotation and index; library types |
+| `tests/integration/test_headless*.py` | JSON interface: exit codes, damaged files, repeated calls, the same results as through the menus |
+| `tests/packaging` | the built package in new environments, with pip and pipx |
 
-Counts are those of release 1.1.0 (273 tests; 265 run by default, 8 packaging tests need `RNASEQ_PACKAGING_TESTS=1`).
+Numbers of tests and the outcome of the last complete run: docs/verification_results.md.
 
 ## Distribution checks (release 1.1.0)
 
@@ -34,6 +43,7 @@ Counts are those of release 1.1.0 (273 tests; 265 run by default, 8 packaging te
 | `pipx install git+https://github.com/vipin839/rnaseq_pipeline.git` | clean HOME and PATH | installs `rnaseq-pipeline` and `rnaseq_pipeline`; `--version` 1.1.0; package data found |
 | Bioconda recipe | `bioconda-utils lint`; `conda-build` with the sdist as source; recipe tests in a fresh env | lint OK; build OK; tests pass incl. `--check` (0 failed) |
 | GitHub Actions | lint, 8 unit jobs (Ubuntu 22.04/24.04 × Python 3.10–3.13), package, integration with the real tools | all 11 jobs green (commit 98e520c) |
+| GitHub Actions, 1.2.0 | the same, and every test, none skipped, on Ubuntu 22.04 with Python 3.10 and on Ubuntu 24.04 with Python 3.13 | all 13 jobs green (commit 93e3d9c, 1 January 2027): 723 of 723 tests on both |
 
 ## Synthetic truth dataset
 
@@ -87,11 +97,19 @@ StringTie 2.2.3), following the step-by-step instructions; results reported from
 |---|---|---|
 | GSE53720 (yeast, calorie restriction vs normal), pilot 500k reads | strandedness, rRNA diagnosis, DE direction | forward stranded; ~68% alignment explained by rDNA multi-mappers; glucose-repressed genes up (ADH2 +8.9, JEN1 +7.1, FBP1 +5.8 log2FC) |
 | SRP314352 (yeast, low vs high glucose, wild type; 2 vs 2), pilot 200k pairs, release 1.1.0 | download robustness, reconciliation invariants on real reads, strandedness, DE direction, `--validate-project` | ENA dropped connections (curl 56): retries recovered 3 runs; SRR14208246 fell back to SRA, its lone ENA mate set aside. All 15 stages passed. Per sample: BAM primary = 2 × input pairs (e.g. 361,104 = 2 × 180,552), alignment 99.2–99.4%, featureCounts total ≥ fragments, matrix column sums = Assigned exactly. Reverse stranded (RSeQC). Glucose-repressed genes up in low glucose: HXT6 +9.3, SUC2 +6.5, CTA1 +5.4, HXT7 +5.0, JEN1 +4.9, HXT2 +4.4, ADH2 +1.9 log2FC (padj < 0.005); FBP1, PCK1 up but not significant. 430 up / 692 down. PROJECT HEALTH: PASS |
+| SRP314352 again, first 300,000 pairs of the same four runs, candidate 1.2.0 (`benchmarks/public_example.py`; a pilot, not a full analysis) | the installed conda package on real reads through the JSON interface, DE direction | All 15 steps completed, 0 warnings. 4,363 genes tested, 586 up / 843 down in low glucose. Up as expected: HXT6 +10.2, SUC2 +6.7, HXT7 +5.4, CTA1 +5.3, JEN1 +4.8, HXT2 +4.6, ADH2 +1.9 log2FC (padj < 0.001); FBP1 and PCK1 not significant |
+| GSE89530 (yeast, bdf1 mutant vs wild type, 4 h; 6 single-end runs), complete runs from NCBI SRA, candidate 1.2.0 | all 15 steps through the menus, an audit with separate FASTQ parsing, counting and statistics, a second analysis from the reads, the authors' published counts | 35,554,316 reads. 5,899 genes tested, 278 up / 184 down. Audit: 83 of 83 checks. Second analysis: 12 of 12 result tables identical. Published counts (bowtie2, HTSeq): Spearman 0.998 per sample; 458 of 460 called genes change in the same direction |
+| GSE94345 (yeast, SPT23p90 with vs without doxycycline; 6 paired-end runs), complete runs from NCBI SRA, candidate 1.2.0 | the same, plus pair accounting and damaged copies of the mates | 7,235,625 pairs, about half of them from multi-copy ribosomal RNA. 4,474 genes tested, 29 up / 85 down. Audit: 83 of 83 checks. Second analysis: 12 of 12 tables identical. Published fold changes (Cuffdiff): Pearson 0.96; 103 genes called by both (here 111, published 165 among the genes compared). A missing, cut or reordered mate file, and a part of another sample's mates, are refused |
 | SRR7361181 (SRA route) | prefetch → vdb-validate → fasterq-dump; a corrupted `.sra` is rejected | pass |
 | E. coli UTI89 (NCBI assembly) | CDS-based annotation, plain index, `--no-spliced-alignment` | 4,954 genes |
 | GSE309855 (third-party reanalysis) | GEO reanalysis links resolved | 94 runs from GSE199596 |
 | SRR23333328 (10x Chromium) | single-cell refusal | refused with explanation |
 | PRJNA601158 (Arabidopsis, full data) | complete 15-stage acceptance run | see *Real-data acceptance run* above |
+
+Not found by the program, because the files alone do not show it: R1 and R2 exchanged for a whole sample (without effect on
+the counts of an unstranded library; a stranded one shows the opposite strand), and foreign sequences placed under the
+original read names before the import (fewer pairs align properly: 73 % instead of 93 % in our copy). A change after the import
+is found.
 
 One successful dataset does not prove all datasets are handled correctly. The synthetic truth tests measure
 correctness; the real datasets show that behaviour on real archives and reads stays sensible.

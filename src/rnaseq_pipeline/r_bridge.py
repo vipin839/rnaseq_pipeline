@@ -1,8 +1,11 @@
 """Python -> R transition: parameter file, Rscript execution, output validation."""
 import json
+import math
+import uuid
 from pathlib import Path
 
 from . import PACKAGE_DIR, PipelineError, runner, ui
+from .evidence import write_json
 
 R_MAIN = PACKAGE_DIR / "R" / "deseq2_pipeline.R"
 
@@ -31,15 +34,8 @@ def build_params(project, cfg, design, orgdb=None):
     }
 
 
-def write_params(project, params):
-    path = project.path("results", "deseq2", "deseq2_params.json")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(params, indent=2))
-    return path
-
-
-def run(rscript, params_path, log_file, validate_only=False):
-    cmd = [rscript, "--vanilla", R_MAIN, params_path] + (["--validate-only"] if validate_only else [])
+def run(rscript, params_path, log_file, validate_only=False, script=R_MAIN):
+    cmd = [rscript, "--vanilla", script, params_path] + (["--validate-only"] if validate_only else [])
     res = runner.run(cmd, stage="deseq2", log_file=log_file, capture=True, check=False,
                      description="R: validating design" if validate_only else "R: DESeq2 analysis")
     for line in (res.stdout or "").splitlines():
@@ -53,7 +49,7 @@ def run(rscript, params_path, log_file, validate_only=False):
         what = err[-1][8:] if err else (meaning or f"exit code {res.returncode}")
         if meaning or "no package called" in what or "there is no package" in what:
             remedy = ("the R environment is incomplete or broken: run 'rnaseq-pipeline --check', then main menu 4 "
-                      "(Manage Dependencies) to repair it; the metadata and design are not the problem"
+                      "(Setup and repair) to repair it; the metadata and design are not the problem"
                       if not meaning else
                       "free memory (close other programs, or use a machine with more RAM) and re-run DESeq2; "
                       "partial results are not accepted")
@@ -81,62 +77,145 @@ def relocate(params, project):
     return new
 
 
+def _repoint(value, old, new):
+    """`value` with every path string below `old` moved below `new` (nested lists and dicts included)."""
+    if isinstance(value, dict):
+        return {k: _repoint(v, old, new) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_repoint(v, old, new) for v in value]
+    if isinstance(value, str) and (value == str(old) or value.startswith(str(old) + "/")):
+        return str(new) + value[len(str(old)):]
+    return value
+
+
+def load_summary(project, params=None):
+    """deseq2_summary.json with all paths pointing into the project where it is now."""
+    folder = project.path("results", "deseq2")
+    summary = json.loads((folder / "deseq2_summary.json").read_text(encoding="utf-8"))
+    if params is None:
+        params = json.loads((folder / "deseq2_params.json").read_text(encoding="utf-8"))
+    summary = _repoint(summary, Path(params["out_dir"]).parents[1], project.root)
+    for name, c in summary["contrasts"].items():
+        c["dir"] = str(folder / name)
+    return summary
+
+
+RESULT_FOLDERS = (("results", "deseq2"), ("results", "plots"), ("results", "tables"))
+
+
+def run_staged(project, rscript, params, log_file):
+    """Run DESeq2 in a private folder and check everything there. Returns the folder; the project's present results
+    are untouched until publish()."""
+    stage = project.path("temp", f"deseq2-{uuid.uuid4().hex[:12]}")
+    staged = {**params, "out_dir": str(stage / "results" / "deseq2"), "plot_dir": str(stage / "results" / "plots"),
+              "table_dir": str(stage / "results" / "tables")}
+    for k in ("out_dir", "plot_dir", "table_dir"):
+        Path(staged[k]).mkdir(parents=True)
+    pfile = stage / "deseq2_params.json"
+    write_json(pfile, staged)
+    run(rscript, pfile, log_file)
+    sfile = Path(staged["out_dir"]) / "deseq2_summary.json"
+    if not sfile.exists():
+        raise PipelineError("DESeq2 summary missing — the R step did not complete", stage="deseq2")
+    check_results(staged, json.loads(sfile.read_text(encoding="utf-8")))
+    summary = json.loads(sfile.read_text(encoding="utf-8"))
+    write_json(sfile, _repoint(summary, stage, project.root))
+    write_json(Path(staged["out_dir"]) / "deseq2_params.json", params)
+    return stage
+
+
 def validate_outputs(project, params):
     """Check R outputs structurally and for internal consistency. Returns summary dict."""
     params = relocate(params, project)
-    out_dir = Path(params["out_dir"])
-    sfile = out_dir / "deseq2_summary.json"
-    if not sfile.exists():
+    if not (Path(params["out_dir"]) / "deseq2_summary.json").exists():
         raise PipelineError("DESeq2 summary missing — the R step did not complete", stage="deseq2")
-    summary = json.loads(sfile.read_text())
+    try:
+        recorded = json.loads(project.path("results", "deseq2", "deseq2_params.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        recorded = params
+    return check_results(params, load_summary(project, recorded))
+
+
+def check_results(params, summary):
+    out_dir = Path(params["out_dir"])
     problems = []
     for f in ("normalized_counts.tsv", "size_factors.tsv", "dds.rds", "R_sessionInfo.txt"):
         if not (out_dir / f).exists():
             problems.append(f"missing {f}")
-    with open(out_dir / "normalized_counts.tsv") as fh:
-        n_norm = sum(1 for _ in fh) - 1
-    if n_norm != summary["genes_tested"]:
-        problems.append(f"normalized counts rows {n_norm} != genes tested {summary['genes_tested']}")
-    if len(summary["contrasts"]) != len(params["contrasts"]):
-        problems.append("number of contrast results differs from requested contrasts")
+    if [name for name in summary["contrasts"]] != [f"{params['variable_of_interest']}_{a}_vs_{b}"
+                                                   for a, b in params["contrasts"]]:
+        problems.append("contrast results differ from the requested contrasts")
     for name, c in summary["contrasts"].items():
-        cdir = out_dir / name
-        c["dir"] = str(cdir)
-        for f in EXPECTED:
-            if not (cdir / f).exists():
-                problems.append(f"{name}: missing {f}")
-        if problems:
-            continue
-        full = _rows(cdir / "full_results.tsv")
-        up, down, sig = _rows(cdir / "upregulated.tsv"), _rows(cdir / "downregulated.tsv"), \
-            _rows(cdir / "significant_results.tsv")
-        if len(full) != c["genes_tested"]:
-            problems.append(f"{name}: full_results has {len(full)} rows, expected {c['genes_tested']}")
-        if len(up) != c["up"] or len(down) != c["down"] or len(sig) != c["significant"]:
-            problems.append(f"{name}: up/down/significant table sizes inconsistent with summary")
-        problems += [f"{name}: {x}" for x in
-                     check_threshold_sets(full, up, down, sig, params["alpha"], params["log2fc_threshold"])]
-        need = {"gene_id", "baseMean", "log2FoldChange", "lfcSE", "pvalue", "padj"}
-        if full and not need <= set(full[0]):
-            problems.append(f"{name}: results lack columns {need - set(full[0])}")
-        for files in (c.get("plots") or {}).values():
-            for f in (files if isinstance(files, list) else [files]):
-                if not Path(f).exists() or Path(f).stat().st_size == 0:
-                    problems.append(f"{name}: plot missing {f}")
-    for files in (summary.get("qc_plots") or {}).values():
-        for f in (files if isinstance(files, list) else [files]):
-            if not Path(f).exists():
-                problems.append(f"QC plot missing: {f}")
+        problems += [f"{name}: missing {f}" for f in EXPECTED if not (Path(c["dir"]) / f).exists()]
+        problems += [f"{name}: plot missing {f}" for f in _files(c.get("plots"))
+                     if not Path(f).exists() or Path(f).stat().st_size == 0]
+    problems += [f"QC plot missing: {f}" for f in _files(summary.get("qc_plots")) if not Path(f).exists()]
     if not problems:
-        problems += independent_checks(params, summary)
-    if not problems:
-        problems += plot_data_checks(params, summary)
+        try:
+            problems += _table_checks(params, summary)
+            problems += independent_checks(params, summary)     # also after a finding above: it names the cause
+            if not problems:
+                problems += plot_data_checks(params, summary)
+        except (ValueError, KeyError, IndexError) as e:          # a damaged table is a finding, not a crash
+            problems.append(f"a result table cannot be read: {e}")
     if problems:
         raise PipelineError("DESeq2 output validation failed:\n  - " + "\n  - ".join(problems), stage="deseq2",
                             cause="the R results are inconsistent with the count matrix and design they were "
                                   "computed from (R/DESeq2 malfunction, or result files edited afterwards)",
                             remedy="re-run the DESeq2 stage; if it repeats, report it with logs/deseq2/")
     return summary
+
+
+def _files(plots):
+    return [f for files in (plots or {}).values() for f in (files if isinstance(files, list) else [files])]
+
+
+NUMERIC = ("baseMean", "log2FoldChange", "lfcSE", "stat", "pvalue", "padj")
+
+
+def _table_checks(params, summary):
+    """The result tables of every contrast agree with each other, with the thresholds and with the summary."""
+    problems = []
+    if len(_rows(Path(params["out_dir"]) / "normalized_counts.tsv")) != summary["genes_tested"]:
+        problems.append(f"normalized counts do not have the {summary['genes_tested']} genes tested")
+    for name, c in summary["contrasts"].items():
+        cdir = Path(c["dir"])
+        full, up, down, sig, top_up, top_down = (_rows(cdir / f"{t}.tsv") for t in (
+            "full_results", "upregulated", "downregulated", "significant_results", "top_upregulated",
+            "top_downregulated"))
+        found = []
+        if not full or not {"gene_id", "regulation", *NUMERIC} <= set(full[0]):
+            problems.append(f"{name}: results lack columns "
+                            f"{sorted({'gene_id', 'regulation', *NUMERIC} - set(full[0] if full else ()))}")
+            continue
+        for r in full:
+            for k in NUMERIC:
+                _number(r[k], f"{name}: {k} of {r['gene_id']}")
+            if _num(r["baseMean"]) is None or (_num(r["pvalue"]) is None and _num(r["padj"]) is not None):
+                found.append(f"{r['gene_id']}: baseMean missing, or padj without a p-value")
+        if len(full) != c["genes_tested"]:
+            found.append(f"full_results has {len(full)} rows, expected {c['genes_tested']}")
+        if (len(up), len(down), len(sig)) != (c["up"], c["down"], c["significant"]) or c.get("padj_not_na") != sum(
+                _num(r["padj"]) is not None for r in full):
+            found.append("up/down/significant/tested gene numbers differ from the summary")
+        found += check_threshold_sets(full, up, down, sig, params["alpha"], params["log2fc_threshold"])
+        if not found:
+            def rank(r):
+                return (0, _num(r["padj"]), -abs(_num(r["log2FoldChange"]) or 0)) if _num(r["padj"]) is not None \
+                    else (1, -abs(_num(r["log2FoldChange"]) or 0), 0)
+            if any(rank(a)[0] > rank(b)[0] or (rank(a)[:2] > rank(b)[:2] and rank(a)[0] == 0)
+                   for a, b in zip(full, full[1:])):
+                found.append("full_results is not ordered by adjusted p-value")
+            n = params["top_n_genes"]
+            for label, table, expected in (
+                    ("significant", sig, [r for r in full if r["regulation"] != "ns"]),
+                    ("upregulated", up, [r for r in full if r["regulation"] == "up"]),
+                    ("downregulated", down, [r for r in full if r["regulation"] == "down"]),
+                    ("top upregulated", top_up, up[:n]), ("top downregulated", top_down, down[:n])):
+                if table != expected:
+                    found.append(f"{label} table does not list the expected genes in the order of full_results")
+        problems += [f"{name}: {x}" for x in found]
+    return problems
 
 
 # ---------------------------------------------------------------- independent re-derivation (no trust in R)
@@ -152,7 +231,10 @@ def _matrix(path):
         for line in f:
             if line.strip():
                 parts = line.rstrip("\n").split("\t")
-                rows[parts[0]] = [float(x) for x in parts[1:]]
+                values = [float(x) for x in parts[1:]]
+                if parts[0] in rows or len(values) != len(samples) or not all(map(math.isfinite, values)):
+                    raise ValueError(f"{Path(path).name}: repeated, incomplete or invalid row {parts[0]}")
+                rows[parts[0]] = values
     return samples, rows
 
 
@@ -162,16 +244,125 @@ def _median(v):
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
+MIN_REPLICATES_FOR_REPLACEMENT = 7   # DESeq(minReplicatesForReplace = 7), the DESeq2 default
+
+
+def _fitted_counts(params, summary, counts, samples, meta, sf):
+    """{gene: {sample: count used in the final fit}} for the outliers DESeq2 replaced; ValueError if the record is not
+    exactly what DESeq2's rule allows: only samples in a group of 7 or more (same value of every design variable),
+    Cook's distance above the cutoff, and the new count = 20% trimmed mean of the normalized counts x size factor,
+    truncated to a whole number."""
+    if "replacement_count" not in summary:
+        return None
+    rows = _rows(Path(params["out_dir"]) / "replacements.tsv")
+    if len(rows) != summary["replacement_count"]:
+        raise ValueError(f"{len(rows)} replacement(s) recorded, the summary says {summary['replacement_count']}")
+    column = {s: i for i, s in enumerate(samples)}
+    out = {}
+    for row in rows:
+        g, s = row["gene_id"], row["sample"]
+        if g not in counts or s not in column or s in out.get(g, {}):
+            raise ValueError(f"unknown or repeated replacement {g}/{s}")
+        group = [x for x in samples if all(meta[x][v] == meta[s][v] for v in params["variables"])]
+        if len(group) < MIN_REPLICATES_FOR_REPLACEMENT:
+            raise ValueError(f"{g}/{s} was replaced although its group has only {len(group)} replicates")
+        if "cooks" in row and not _number(row["cooks"], f"{g}/{s}") > _number(row["cooks_cutoff"], f"{g}/{s}"):
+            raise ValueError(f"{g}/{s} was replaced although its Cook's distance is not above the cutoff")
+        original, fitted = int(row["original"]), int(row["fitted"])
+        normalized = sorted(v / sf[x] for v, x in zip(counts[g], samples))
+        trim = len(samples) // 5
+        middle = normalized[trim:len(normalized) - trim]
+        exact = math.fsum(middle) / len(middle) * sf[s]
+        if original != counts[g][column[s]] or fitted == original or fitted not in (
+                int(exact * (1 - 1e-12)), int(exact * (1 + 1e-12))):
+            raise ValueError(f"{g}/{s}: replacement {original} -> {fitted} disagrees with the count matrix "
+                             f"({counts[g][column[s]]:g}) or the trimmed mean ({exact:.6g})")
+        out.setdefault(g, {})[s] = fitted
+    return out
+
+
+def _fitted_means(params, summary, counts, samples, meta, sf):
+    """{gene: mean of the normalized fitted counts} for genes with replaced outliers."""
+    return {g: math.fsum(new.get(s, v) / sf[s] for v, s in zip(counts[g], samples)) / len(samples)
+            for g, new in (_fitted_counts(params, summary, counts, samples, meta, sf) or {}).items()}
+
+
+def _adjusted_difference(design_rows, values):
+    """Coefficient of the last column of an additive design (least squares), or None if it cannot be separated."""
+    n = len(design_rows[0])
+    m = [[math.fsum(r[i] * r[j] for r in design_rows) for j in range(n)]
+         + [math.fsum(r[i] * v for r, v in zip(design_rows, values))] for i in range(n)]
+    for i in range(n):
+        k = max(range(i, n), key=lambda x: abs(m[x][i]))
+        if abs(m[k][i]) < 1e-9:
+            return None
+        m[i], m[k] = m[k], m[i]
+        for x in range(n):
+            if x != i:
+                f = m[x][i] / m[i][i]
+                m[x] = [a - f * b for a, b in zip(m[x], m[i])]
+    return m[-1][n] / m[-1][n - 1]
+
+
+def _direction(params, samples, meta, groups, num, den):
+    """Function gene values -> sign-giving difference num - den. With further design variables (batch, sex, ...) the
+    comparison is adjusted for them: unadjusted group means can point the other way in an unbalanced design."""
+    voi = params["variable_of_interest"]
+    others = [v for v in params["variables"] if v != voi]
+    a, b = ([samples.index(s) for s in groups[x]] for x in (num, den))
+    if not others:
+        return lambda v: math.fsum(v[i] for i in a) / len(a) - math.fsum(v[i] for i in b) / len(b)
+    use = list(range(len(samples)))
+    rows = [[1.0] for _ in use]
+    for v in others:
+        for level in sorted({meta[samples[i]][v] for i in use})[1:]:
+            for r, i in zip(rows, use):
+                r.append(float(meta[samples[i]][v] == level))
+    for level in [x for x in groups if x not in (num, den)] + [num]:
+        for r, i in zip(rows, use):
+            r.append(float(meta[samples[i]][voi] == level))
+    return lambda v: _adjusted_difference(rows, [math.log2(v[i] + 0.5) for i in use])
+
+
+def _pvalue_problems(full):
+    """p = two-sided normal tail of the Wald statistic; padj = Benjamini-Hochberg over exactly the genes that keep a
+    padj (independent filtering drops genes by low mean, Cook's filtering removes the p-value itself)."""
+    wrong_p, tested, filtered = [], [], []
+    for r in full:
+        p, q, z = _num(r["pvalue"]), _num(r["padj"]), _num(r["stat"])
+        if p is None:
+            continue
+        if z is not None:
+            expected = min(1.0, math.erfc(abs(z) / math.sqrt(2)))
+            if abs(p - expected) > 1e-6 * expected + 1e-300:
+                wrong_p.append(r["gene_id"])
+        (filtered if q is None else tested).append((p, q, _num(r["baseMean"]), r["gene_id"]))
+    out = [f"pvalue does not belong to the test statistic for {len(wrong_p)} gene(s) (e.g. {wrong_p[:3]})"] if wrong_p else []
+    tested.sort()
+    best, wrong_q = 1.0, []
+    for i in range(len(tested) - 1, -1, -1):
+        best = min(best, tested[i][0] * len(tested) / (i + 1))
+        if abs(tested[i][1] - best) > 1e-6 * best + 1e-300:
+            wrong_q.append(tested[i][3])
+    if wrong_q:
+        out.append(f"padj is not the Benjamini-Hochberg adjustment of the p-values for {len(wrong_q)} gene(s) "
+                   f"(e.g. {wrong_q[:3]})")
+    if tested and filtered and max(x[2] for x in filtered) > min(x[2] for x in tested) * (1 + 1e-9):
+        out.append("padj is missing for genes that independent filtering (by low mean count) would keep")
+    return out
+
+
 def independent_checks(params, summary):
     """Recompute from the count matrix and the metadata what DESeq2 must have produced, and compare:
 
     * the genes tested = the genes passing the documented low-count filter (none dropped, none added),
     * size factors = median-of-ratios on those genes; normalized counts = counts / size factor,
-    * baseMean = mean of the normalized counts; p-values and padj within [0, 1] and padj >= pvalue,
-    * the direction of every contrast: log2FC of strong genes has the sign of log2(mean numerator group /
-      mean denominator group) of the normalized counts (a swapped baseline flips it).
+    * recorded outlier replacements follow DESeq2's rule (see _fitted_counts),
+    * baseMean = mean of the normalized counts (of the fitted counts for genes with a replaced outlier),
+    * p-values belong to the test statistics, padj is their Benjamini-Hochberg adjustment,
+    * the direction of every contrast: log2FC of strong genes has the sign of the difference between the groups in
+      the normalized counts, adjusted for the other design variables (a swapped baseline flips it).
     """
-    import math
     problems = []
     out_dir = Path(params["out_dir"])
     samples, counts = _matrix(params["counts"])
@@ -210,6 +401,11 @@ def independent_checks(params, summary):
                 problems.append(f"size factor of {s} is {sf.get(s)}, median-of-ratios gives {expected:.6g}")
     if problems:
         return problems
+    try:
+        fitted = _fitted_counts(params, summary, counts, samples, meta, sf)
+        means = _fitted_means(params, summary, counts, samples, meta, sf)
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        return [f"invalid record of replaced outlier counts: {e}"]
     worst = max(abs(norm[g][j] - counts[g][j] / sf[s]) for g in kept for j, s in enumerate(samples))
     if worst > 1e-3:
         problems.append(f"normalized counts differ from counts / size factor (max difference {worst:.3g})")
@@ -222,7 +418,7 @@ def independent_checks(params, summary):
         bad_bm, bad_p = [], []
         for r in full:
             g, bm = r["gene_id"], _num(r.get("baseMean"))
-            mean = sum(norm[g]) / len(norm[g])
+            mean = means[g] if g in means else sum(norm[g]) / len(norm[g])
             if bm is None or abs(bm - mean) > 1e-3 + 1e-6 * mean:
                 bad_bm.append(g)
             pv, pa = _num(r.get("pvalue")), _num(r.get("padj"))
@@ -231,27 +427,36 @@ def independent_checks(params, summary):
                 bad_p.append(g)
         if bad_bm:
             problems.append(f"{name}: baseMean is not the mean of the normalized counts for {len(bad_bm)} "
-                            f"gene(s) (e.g. {bad_bm[:3]})")
+                            f"gene(s) (e.g. {bad_bm[:3]})"
+                            + ("" if fitted is not None or not any(
+                                sum(all(meta[x][v] == meta[s][v] for v in params["variables"]) for x in samples)
+                                >= MIN_REPLICATES_FOR_REPLACEMENT for s in samples) else
+                               " — results of an older version, which did not record replaced outlier counts; "
+                               "re-run DESeq2"))
         if bad_p:
             problems.append(f"{name}: pvalue/padj outside [0, 1] or padj < pvalue for {len(bad_p)} gene(s) "
                             f"(e.g. {bad_p[:3]})")
+        problems += [f"{name}: {x}" for x in _pvalue_problems(full)]
         num, den = _contrast_levels(params, name)
         if num is None:
             problems.append(f"{name}: not one of the requested contrasts")
             continue
+        difference = _direction(params, samples, meta, groups, num, den)
         agree = total = 0
         for r in full:
             lfc, pa = _num(r.get("log2FoldChange")), _num(r.get("padj"))
             if lfc is None or pa is None or pa >= params["alpha"] or abs(lfc) < 1:
                 continue
             g = r["gene_id"]
-            m_num = sum(norm[g][samples.index(s)] for s in groups[num]) / len(groups[num])
-            m_den = sum(norm[g][samples.index(s)] for s in groups[den]) / len(groups[den])
+            new = (fitted or {}).get(g, {})
+            d = difference([new[s] / sf[s] if s in new else v for v, s in zip(norm[g], samples)])
+            if d is None:
+                continue
             total += 1
-            agree += (m_num > m_den) == (lfc > 0)
+            agree += (d > 0) == (lfc > 0)
         if total >= DIRECTION_MIN_GENES and agree / total < DIRECTION_MIN_AGREEMENT:
             problems.append(f"{name}: direction check failed — only {agree} of {total} significant genes have a "
-                            f"log2FC sign matching mean({num}) vs mean({den}) of the normalized counts "
+                            f"log2FC sign matching {num} vs {den} in the normalized counts "
                             "(numerator and baseline appear swapped)")
         c["direction_check"] = {"genes": total, "agreeing": agree}
     return problems
@@ -407,9 +612,20 @@ def _contrast_levels(params, name):
 
 def _num(v):
     try:
-        return float(v)
+        x = float(v)
     except (TypeError, ValueError):
         return None  # "NA" (e.g. padj removed by independent filtering)
+    return x if math.isfinite(x) else None
+
+
+def _number(v, what):
+    """A finite number, or None for NA. Anything else in a result column is damage, not a missing value."""
+    if v == "NA":
+        return None
+    x = _num(v)
+    if x is None:
+        raise ValueError(f"{what} is {v!r}, neither a number nor NA")
+    return x
 
 
 def check_threshold_sets(full, up, down, sig, alpha, t):
@@ -425,11 +641,15 @@ def check_threshold_sets(full, up, down, sig, alpha, t):
         elif lfc <= -t:
             exp_down.add(r["gene_id"])
     problems = []
+    original = {r["gene_id"]: r for r in full}
     for label, expected, table in (("upregulated", exp_up, up), ("downregulated", exp_down, down),
                                    ("significant", exp_up | exp_down, sig)):
         got = [r["gene_id"] for r in table]
         if len(got) != len(set(got)):
             problems.append(f"{label} table lists a gene more than once")
+        mismatch = sum(r != original[r["gene_id"]] for r in table if r["gene_id"] in original)
+        if mismatch:
+            problems.append(f"{label} table differs from full_results in {mismatch} row(s)")
         missing, extra = expected - set(got), set(got) - expected
         if missing:
             problems.append(f"{len(missing)} gene(s) meet the {label} criteria but are missing from the table "
@@ -439,12 +659,25 @@ def check_threshold_sets(full, up, down, sig, alpha, t):
                             f"|log2FC| >= {t} (e.g. {sorted(extra)[:3]})")
     labels = {r["gene_id"]: r.get("regulation") for r in full}
     wrong = [g for g in exp_up if labels.get(g) != "up"] + [g for g in exp_down if labels.get(g) != "down"]
+    wrong += [g for g in labels.keys() - (exp_up | exp_down) if labels[g] != "ns"]
     if wrong:
         problems.append(f"'regulation' column disagrees with the thresholds for {len(wrong)} gene(s)")
     return problems
 
 
 def _rows(path):
-    with open(path) as f:
+    """Rows of a TSV as dicts. ValueError for a repeated column, or a row that is cut short or too long."""
+    name = Path(path).name
+    with open(path, encoding="utf-8") as f:
         head = f.readline().rstrip("\n").split("\t")
-        return [dict(zip(head, l.rstrip("\n").split("\t"))) for l in f if l.strip()]
+        if len(set(head)) != len(head):
+            raise ValueError(f"{name}: repeated column names")
+        rows = []
+        for n, line in enumerate(f, 2):
+            if not line.strip():
+                continue
+            cells = line.rstrip("\n").split("\t")
+            if len(cells) != len(head) or not line.endswith("\n"):
+                raise ValueError(f"{name}: line {n} is incomplete ({len(cells)} of {len(head)} columns)")
+            rows.append(dict(zip(head, cells)))
+    return rows

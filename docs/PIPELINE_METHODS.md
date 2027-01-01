@@ -1,5 +1,8 @@
 # Pipeline Methods
 
+The pipeline has 15 numbered steps, the same in the program, the logs, the report and here. (Older texts counted 17, with
+project creation and enrichment as own steps.)
+
 For each stage: the biological purpose, what is computed, the key parameters (all in `src/rnaseq_pipeline/config/default_config.yaml`),
 and the validation that must pass before the stage's checkpoint is written. A stage is never reported as successful
 just because an output file exists.
@@ -22,7 +25,11 @@ just because an output file exists.
 * Downloads without a provider checksum are still checked for emptiness and the size ENA reports. If a server cannot
   resume (curl 33) the download restarts from zero. Permanent errors (HTTP 404) are not retried.
 * One organism per project: a selection spanning several organisms is refused (one reference cannot serve both).
-* Every input file is fingerprinted in the manifest (SHA-256; for files over 50 MB, SHA-256 of size + first and last MiB).
+* Every input file is identified by the SHA-256 of its whole content, whatever its size.
+* **Bulk or not.** Archive descriptions and read structure that show single-cell, single-nucleus or spatial data are
+  refused. This detection has limits: a description can be missing or wrong, and the reads alone cannot prove a bulk
+  protocol. If nothing declares the library, a person has to (`library.confirm_bulk`). Mates of 24–32 bases next to
+  long mates are pointed out, because barcodes have that length.
 
 ## 2. FASTQ verification (streaming, constant memory)
 Every record of every file is read: `@` header, `+` separator (and its optional ID matches), sequence alphabet
@@ -45,7 +52,7 @@ Metrics are parsed from `fastqc_data.txt`. Default thresholds (`quality_gate`):
 | Adapter content (max over positions) | > 1 % | > 5 % | FastQC warns at 5 %, fails at 10 % |
 | Mean quality over the last 10 % of positions | < Q28 | < Q20 | Q20 = 1 % error, the usual trimming cut-off |
 | Per-base lower quartile (min) | < Q10 | – | FastQC failure criterion |
-| Largest overrepresented sequence | > 1 % | – | Often biological in RNA-seq, so review only |
+| Largest overrepresented sequence | > 1 % | – | Often biological in RNA-seq, so review only; reads that FastQC recognises as adapter or primer are added up and named separately, with the same limit |
 | N content (max) | > 5 % | – | FastQC warning level |
 | Duplication | > 80 % | – | Highly expressed genes create duplicates, so it is not a trimming issue |
 | %GC deviation from the cohort median | > 10 points | – | Possible contamination or rRNA |
@@ -61,7 +68,9 @@ report files, and returns to the same decision. The decision is recorded in `qc/
 
 ## 5. fastp (only if chosen)
 Defaults: `--detect_adapter_for_pe` (paired-end), `--qualified_quality_phred 20`, `--unqualified_percent_limit 40`,
-`--cut_right --cut_right_window_size 4 --cut_right_mean_quality 20`, `--length_required 25`. Output goes to
+`--cut_right --cut_right_window_size 4 --cut_right_mean_quality 20`, `--length_required 25`. `--cut_right` moves a window of 4
+bases from the start of the read; at the first window with a mean quality below 20 it cuts there and drops **everything
+after it**, not only a poor end. Output goes to
 `data/trimmed/*.partial.fastq.gz` and is renamed when complete. The trimmed FASTQs are then **fully re-validated**, and their read
 count must equal fastp's JSON `after_filtering.total_reads` (divided by 2 for pairs). FastQC, MultiQC and the quality assessment are repeated.
 Invalid trimmed output stops the pipeline.
@@ -72,7 +81,7 @@ Invalid trimmed output stops the pipeline.
 * FASTA validation: header present, unique names, IUPAC alphabet, no empty sequences.
 * GTF validation: strand '?' (how NCBI marks trans-spliced transcripts) is accepted only on feature types that are not counted, with a warning naming the genes, and refused on exon/CDS records. StringTie2 receives `annotation.stringtie.gtf` when the annotation contains records it cannot parse (NCBI gene records with `transcript_id ""`, strand '?'): a copy without exactly those records, exons unchanged.
 * GTF validation: 9 columns, integer coordinates with start ≤ end, strand `+ - .`, exons carry `gene_id` and
-  `transcript_id`. GFF3 is detected and rejected with a conversion hint.
+  `transcript_id`. A GFF3 file given by you is rejected with a conversion hint. GFF3 files of the catalogue (some plants) are converted: exons are taken from exon records, or from CDS and UTR if there are none; records that belong to no gene are counted and reported; contradictions stop the conversion.
 * **Compatibility:** chromosome names must be shared (with a chr-prefix diagnosis if not), annotation coordinates must not
   exceed chromosome lengths (this catches, for example, GRCh37 annotation on GRCh38), declared genome and annotation assemblies must agree, and the GTF
   header build must match. Any violation stops the stage unless the user typed `OVERRIDE` at selection, which is recorded.
@@ -85,7 +94,7 @@ Invalid trimmed output stops the pipeline.
   roughly 160–200 GB for human) is available. Otherwise the plain index is built (about 8 GB for human) and the known splice
   sites are passed at alignment time with `--known-splicesite-infile`. This is standard practice with a small loss of sensitivity. The index is built in
   `index.building/` and validated with `hisat2-inspect -n`, whose sequence names must equal the FASTA names, before being moved into place. If `hisat2-build` crashes (SIGSEGV/SIGBUS/SIGABRT — an intermittent HISAT2 2.2.x multithreading crash), the partial index is discarded and the build is retried once with a single thread; the resulting index is identical. An existing
-  valid index is never rebuilt.
+  index is used again only if it is proven to come from exactly this genome, annotation and set of build options.
 
 ## 7. Alignment
 *Aligner:* HISAT2 is the only supported and validated aligner in this version (setting `aligner: hisat2`; STAR is shown as not available and refused). The aligner is recorded with the checkpoint.
@@ -96,7 +105,7 @@ Then `samtools quickcheck`, rename to `S.sorted.bam`, `samtools index`. No SAM f
 `--dta` is used because StringTie is downstream (it favours alignments with longer anchors).
 
 *Validation (a BAM failing any check is renamed `S.FAILED.bam` and never enters later stages):* quickcheck (EOF block), the index must describe this BAM (records counted by `samtools idxstats` = records in the BAM; judged by content, never by file times),
-header `SO:coordinate`, index present and newer than the BAM, `samtools flagstat`, **primary records = input reads
+header `SO:coordinate`, index present, `samtools flagstat`, **primary records = input reads
 (×2 for paired-end)** (HISAT2 keeps unaligned reads, so any shortfall means a truncated BAM), HISAT2's processed total =
 FASTQ read count, all primary records flagged paired (for paired-end), overall alignment rate ≥ `min_overall_alignment_rate_fail` (20 %;
 warning below 70 %). Summary: `alignment/reports/alignment_summary.tsv`.
@@ -174,11 +183,17 @@ of freedom. The design is re-checked in R (`--validate-only`) before being confi
    their groups and be well-formed (symmetric, correct diagonal, correlations within [-1, 1]). The VST values behind
    PCA and heatmaps come from DESeq2 and are not recomputed; the rendered images are not inspected.
 
-## 15. Optional enrichment
+## Optional enrichment (part of step 14)
 If enabled and the packages are installed: clusterProfiler `enrichGO` (BP) and ReactomePA `enrichPathway` (human/mouse) on the up
-and down gene sets, against the tested-gene universe. It is never required for the core results.
+and down gene sets, against the tested-gene universe. GO needs the annotation package of the organism (human, mouse, yeast and Arabidopsis have one); Reactome covers human and mouse here. Other organisms, including the other plants of the catalogue, have no enrichment in this program. It is never required for the core results.
 
-## Report and manifest
+## Optional: does a result depend on one sample?
+`--sensitivity` repeats the DESeq2 test without each biological sample (pairs or blocks together where the design needs
+it). First the complete data are fitted again, and must reproduce the primary table exactly; otherwise it stops. `declared` applies
+the low-count filter to the remaining samples, `fixed` keeps the number of samples it asks for. It reports how often each gene keeps
+its call. This describes dependence on single samples; it is not a validation, and it does not detect swapped labels.
+
+## 15. Report and manifest
 The HTML report marks its key numbers: active samples, reference, strandedness, formula, alpha, log2FC threshold;
 per contrast the tested/up/down/significant counts; per sample the input reads, HISAT2 input and overall alignment
 rate, primary mapped reads and mapped %, featureCounts assigned reads and reads counted in the matrix; and every

@@ -1,57 +1,46 @@
 """Stage checkpoints.
 
-A checkpoint records, for a completed stage: the outputs (size + mtime, and a
-SHA-256 for small files), the parameters used, and the fingerprints of the
-upstream checkpoints it depended on. A checkpoint is trusted only if:
+A checkpoint records, for a completed stage: every output with its full SHA-256, the parameters and tool versions
+used, and the fingerprints of the upstream checkpoints it depended on. A checkpoint is trusted only if:
 
-  1. every recorded output still exists with the same size/mtime (and hash),
+  1. every recorded output still exists with the recorded content,
   2. every upstream checkpoint is still valid and unchanged, and
   3. the stage's own re-validation function (e.g. BAM quickcheck) passes.
+
+`verify_files(deep=False)` is a quick, PROVISIONAL check for status displays: a file whose size, modification time
+and change time are as recorded is not read again. Before results are reused, `deep=True` compares full contents.
 """
 import hashlib
 import json
 import os
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .project import now
+from .evidence import digest, write_json
 
-HASH_LIMIT = 50 * 1024 * 1024  # hash files up to 50 MB; larger ones use size+mtime + stage validator
-
-
-def sha256(path, limit=None):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+SCHEMA = 2                    # 2: full SHA-256 of every output, tool versions
+LEGACY = "recorded by an older version without a full checksum"
+sha256 = digest
 
 
-QUICK_BLOCK = 1 << 20
+def now():
+    return datetime.now().isoformat(timespec="seconds")
 
 
 def fingerprint(path):
-    """Identity of a file for the manifest: full SHA-256 up to HASH_LIMIT, otherwise a quick fingerprint
-    (SHA-256 of size + first and last MiB) that detects replacement/truncation without reading 100 GB."""
+    """Identity of a file for the manifest."""
     p = Path(path)
-    size = p.stat().st_size
-    if size <= HASH_LIMIT:
-        return {"size": size, "sha256": sha256(p)}
-    h = hashlib.sha256(str(size).encode())
-    with open(p, "rb") as f:
-        h.update(f.read(QUICK_BLOCK))
-        f.seek(max(0, size - QUICK_BLOCK))
-        h.update(f.read(QUICK_BLOCK))
-    return {"size": size, "quick_sha256": h.hexdigest(), "note": "size + first/last MiB"}
+    return {"size": p.stat().st_size, "sha256": digest(p)}
 
 
 def describe_file(project, path):
     p = Path(path)
+    sha = digest(p)
     st = p.stat()
-    rec = {"path": project.rel(p), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-    if st.st_size <= HASH_LIMIT:
-        rec["sha256"] = sha256(p)
-    return rec
+    return {"path": project.rel(p), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+            "sha256": sha}
 
 
 class Checkpoints:
@@ -63,16 +52,22 @@ class Checkpoints:
         return self.dir / f"{stage}.json"
 
     def fingerprint(self, stage):
-        """Content fingerprint: outputs (hash, or size+mtime for large files) + params, never timestamps,
-        so re-running a stage that reproduces identical outputs does not invalidate downstream stages."""
+        """Content fingerprint: output contents + params, never timestamps, so re-running a stage that reproduces
+        identical outputs does not invalidate downstream stages."""
         data = self.read(stage)
         if data is None:
             return None
-        outs = [(o["path"], o["size"], o.get("sha256") or o["mtime_ns"]) for o in data["outputs"]]
+        if data.get("schema", 1) >= 2:
+            # files outside the project (shared reference store) count by name and content: relinking them after a
+            # verified move must not change what the results were made from
+            outs = [(Path(o["path"]).name if os.path.isabs(o["path"]) else o["path"], o["sha256"])
+                    for o in data["outputs"]]
+        else:
+            outs = [(o["path"], o["size"], o.get("sha256") or o["mtime_ns"]) for o in data["outputs"]]
         blob = json.dumps({"outputs": outs, "params": data.get("params")}, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode()).hexdigest()
 
-    def write(self, stage, outputs, params=None, depends_on=(), summary=None):
+    def write(self, stage, outputs, params=None, depends_on=(), summary=None, tools=None):
         outs = []
         for o in outputs:
             o = Path(o)
@@ -85,25 +80,20 @@ class Checkpoints:
             else:
                 raise FileNotFoundError(f"checkpoint output missing: {o}")
         data = {
-            "stage": stage, "completed_at": now(), "pipeline_version": __version__,
-            "outputs": outs, "params": params or {}, "summary": summary or {},
+            "schema": SCHEMA, "stage": stage, "completed_at": now(), "pipeline_version": __version__,
+            "outputs": outs, "params": params or {}, "summary": summary or {}, "tools": tools or {},
             "depends_on": {d: self.fingerprint(d) for d in depends_on},
         }
-        tmp = self.file(stage).with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, default=str)
-        os.replace(tmp, self.file(stage))
+        write_json(self.file(stage), data)
         return data
 
     def read(self, stage):
-        f = self.file(stage)
-        if not f.exists():
-            return None
         try:
-            with open(f, encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, json.JSONDecodeError):
+            with open(self.file(stage), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
             return None
+        return data if isinstance(data, dict) and isinstance(data.get("outputs"), list) else None
 
     def exists(self, stage):
         return self.file(stage).exists()
@@ -122,11 +112,19 @@ class Checkpoints:
             st = p.stat()
             if st.st_size != o["size"]:
                 problems.append(f"size changed: {o['path']}")
-            elif "sha256" in o and (deep or st.st_mtime_ns != o["mtime_ns"]):
-                if sha256(p) != o["sha256"]:
+            elif "sha256" not in o:
+                if deep:
+                    problems.append(f"{LEGACY}: {o['path']}")
+                elif st.st_mtime_ns != o["mtime_ns"]:
+                    problems.append(f"modified since checkpoint: {o['path']}")
+            elif deep or st.st_mtime_ns != o["mtime_ns"] or st.st_ctime_ns != o.get("ctime_ns", st.st_ctime_ns):
+                try:
+                    same = digest(p) == o["sha256"]
+                except OSError as e:
+                    problems.append(f"unreadable output: {o['path']} ({e.strerror or e})")
+                    continue
+                if not same:
                     problems.append(f"content changed: {o['path']}")
-            elif "sha256" not in o and st.st_mtime_ns != o["mtime_ns"]:
-                problems.append(f"modified since checkpoint: {o['path']}")
         for dep, fp in data.get("depends_on", {}).items():
             if self.fingerprint(dep) != fp:
                 problems.append(f"upstream stage '{dep}' changed or was re-run")
@@ -136,6 +134,6 @@ class Checkpoints:
         """Move a checkpoint aside (never deletes outputs)."""
         f = self.file(stage)
         if f.exists():
-            dest = f.with_suffix(f".invalid.{now().replace(':', '')}.json")
+            dest = f.with_suffix(f".invalid.{now().replace(':', '')}.{uuid.uuid4().hex[:8]}.json")
             os.replace(f, dest)
             self.project.log_event(f"checkpoint {stage} invalidated: {reason}")

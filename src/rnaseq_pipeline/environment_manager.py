@@ -78,9 +78,20 @@ class Environments:
         self.root = Path(os.path.expanduser(env_cfg.get("conda_root", "~/miniforge3")))
         self.names = {"tools": env_cfg.get("tools_env", "rnaseq-tools"), "r": env_cfg.get("r_env", "rnaseq-r")}
         self.path_fallback = env_cfg.get("use_path_fallback", True)
+        from .setup_runtime import active
+        self.managed = active(cfg)
+        if self.managed:
+            self.root = self.managed
+
+    def use(self, build):
+        """Use the environments of one managed installation (setup_runtime), whatever is configured or on PATH."""
+        self.root = self.managed = Path(build)
+        self.names = {"tools": "rnaseq-tools", "r": "rnaseq-r"}
 
     # ---------- discovery ----------
     def conda_bin(self):
+        if self.managed:
+            return self.root.parent / "bin" / "micromamba"
         for name in ("mamba", "conda"):
             p = self.root / "bin" / name
             if p.exists():
@@ -94,6 +105,8 @@ class Environments:
     def prefix(self, key):
         name = self.names[key]
         cands = [self.root / "envs" / name]
+        if self.managed:
+            return cands[0] if (cands[0]/"conda-meta").is_dir() else None
         # micromamba (and setup-micromamba in CI) keeps environments under $MAMBA_ROOT_PREFIX, not beside its binary
         for var in ("MAMBA_ROOT_PREFIX", "CONDA_ROOT"):
             if os.environ.get(var):
@@ -114,7 +127,7 @@ class Environments:
         b = self.bin_dir("r")
         if b and (b / "Rscript").exists():
             return b / "Rscript"
-        if self.path_fallback:
+        if self.path_fallback and not self.managed:
             return rscript_on_path()
         return None
 
@@ -139,23 +152,67 @@ class Environments:
         runner.run(cmd, stage="environment", log_file=log_file, description="Installing (see log for details)")
 
     # ---------- reproducibility exports ----------
+    def export_prefixes(self):
+        """{prefix: name} of the conda environments the pipeline really uses: those the resolved programs belong to."""
+        out = {}
+        for key, exe in (("tools", runner.which("hisat2") or runner.which("samtools")), ("r", self.rscript())):
+            prefix = Path(exe).parent.parent if exe else self.prefix(key)
+            if prefix and not (prefix / "conda-meta").is_dir():
+                prefix = Path(exe).resolve().parent.parent if exe else None
+            if prefix and (prefix / "conda-meta").is_dir():
+                out[prefix] = f"{out[prefix]}-{key}" if prefix in out else key
+        return out
+
+    def _export_one(self, exe, prefix, name):
+        """Environment file of one prefix, or None with the reason in export_problems."""
+        code, text, err = runner.tool_streams([exe, "env", "export", "-p", prefix, "--no-builds"], timeout=300)
+        if code != 0 and "no-builds" in (err or ""):       # micromamba spells the option differently
+            code, text, err = runner.tool_streams([exe, "env", "export", "-p", prefix, "--no-build"], timeout=300)
+        try:
+            data = yaml.safe_load(text) if code == 0 and text else None
+        except yaml.YAMLError as e:
+            data, err = None, str(e)
+        # an environment without package records is exported as "dependencies:" with nothing behind it, which YAML reads as None
+        listed = {_package_name(d) for d in data.get("dependencies") or [] if isinstance(d, str)} \
+            if isinstance(data, dict) else set()
+        if not listed:
+            reason = f"exit code {code}" if code else "no package is listed"
+            self.export_problems.append(f"{name}: conda could not export {prefix}: "
+                                        f"{((err or '').strip().splitlines() or [reason])[-1][:200]}")
+            return None
+        absent = sorted(set(installed_packages(prefix)) - listed)
+        if absent:
+            self.export_problems.append(f"{name}: the export lacks {len(absent)} installed package(s), e.g. "
+                                        + ", ".join(absent[:5]))
+        data.pop("prefix", None)                            # a path on this computer, of no use elsewhere
+        return yaml.safe_dump(data, sort_keys=False)
+
     def export(self, out_dir, sysinfo=None):
+        """Write the environment records. Each environment is exported and checked on its own; problems are listed in
+        self.export_problems (nothing incomplete is written as if it were a usable environment file)."""
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         exe = self.conda_bin()
-        written = []
-        env_yml, versions = [], []
-        for key in ("tools", "r"):
-            if not exe or not self.prefix(key):
-                continue
-            y = runner.tool_output([exe, "env", "export", "-p", self.prefix(key), "--no-builds"], timeout=300)
-            if y:
-                env_yml.append(f"# ===== {self.names[key]} ({self.prefix(key)}) =====\n{y}")
-            lst = runner.tool_output([exe, "list", "-p", self.prefix(key)], timeout=300)
-            if lst:
-                versions.append(f"# ===== {self.names[key]} =====\n{lst}")
-        if env_yml:
-            (out_dir / "environment.yml").write_text("\n".join(env_yml))
+        written, documents, versions, self.export_problems = [], [], [], []
+        prefixes = self.export_prefixes() if exe else {}
+        for old in out_dir.glob("environment*.yml"):
+            old.unlink()
+        (out_dir / "package_versions.txt").unlink(missing_ok=True)
+        for prefix, name in prefixes.items():
+            text = self._export_one(exe, prefix, name)
+            if text:
+                documents.append(text)
+                if len(prefixes) > 1:
+                    f = out_dir / f"environment.{name}.yml"      # one environment per file, as conda expects
+                    f.write_text(text)
+                    written.append(f)
+            code, listing, _ = runner.tool_streams([exe, "list", "-p", prefix], timeout=300)
+            if code == 0 and listing:
+                versions.append(f"# ===== {name} environment ({prefix.name}) =====\n{listing}")
+            elif text:                                           # otherwise the failed export is named already
+                self.export_problems.append(f"{name}: conda could not list the packages of {prefix}")
+        if documents:
+            (out_dir / "environment.yml").write_text("---\n".join(documents))
             written.append(out_dir / "environment.yml")
         if versions:
             (out_dir / "package_versions.txt").write_text("\n".join(versions))
@@ -172,6 +229,17 @@ class Environments:
                 (out_dir / "R_sessionInfo.txt").write_text(si)
                 written.append(out_dir / "R_sessionInfo.txt")
         return written
+
+
+def installed_packages(prefix):
+    """{package: version} from the environment's own records (works without a conda executable)."""
+    out = {}
+    for f in (Path(prefix) / "conda-meta").glob("*.json"):
+        name, _, rest = f.stem.rpartition("-")
+        name, _, version = name.rpartition("-")
+        if name and rest:
+            out[name] = version
+    return out
 
 
 def from_config(cfg):
