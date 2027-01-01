@@ -1,7 +1,9 @@
 """Data sources: local FASTQ import and public accession metadata (SRA / ENA / GEO)."""
+import gzip
 import os
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from . import PipelineError, ena_manager, geo_manager, sra_manager, ui
@@ -79,18 +81,33 @@ def pair_files(files):
     for s in sorted(samples, key=lambda s: s["raw_name"]):
         sid = sanitize_sample_name(s["raw_name"])
         base, i = sid, 2
-        while sid in seen:
+        while sid.casefold() in seen:       # names that differ only in case would be mixed up
             sid = f"{base}_{i}"
             i += 1
-        seen.add(sid)
+        seen.add(sid.casefold())
         s["id"] = sid
         bio = LANE_RE.sub("", s["raw_name"])
         s["bio_unit"] = sanitize_sample_name(ILLUMINA_S_RE.sub("", bio))
     return sorted(samples, key=lambda s: s["id"])
 
 
+def check_distinct_files(samples):
+    """One file must never count as two samples (or as both mates): that would invent a replicate."""
+    used = {}
+    for s in samples:
+        for mate in ("r1", "r2"):
+            if s.get(mate) is None:
+                continue
+            f, here = Path(s[mate]).resolve(), f"{s['id']} ({mate.upper()})"
+            if f in used:
+                raise PipelineError(f"the same file is used twice: {f.name} for {used[f]} and for {here}",
+                                    remedy="give every sample its own FASTQ file(s)")
+            used[f] = here
+
+
 def import_local(project, samples, mode="symlink"):
     """Link (default) or copy FASTQs into data/fastq/. Original files are never modified."""
+    check_distinct_files(samples)
     fq_dir = project.path("data", "fastq")
     for s in samples:
         rec = project.add_sample(s["id"], source="local", layout="PAIRED" if s["r2"] else "SINGLE",
@@ -125,7 +142,10 @@ def existing_project_fastqs(project):
 
 SC_WORDS = re.compile(r"(10x genomics|chromium (next gem )?single cell|single[- ]cell 3'|single[- ]cell 5'|"
                       r"drop-?seq|indrop|scrna-?seq|snrna-?seq|single[- ]nucle(us|i) rna|cel-?seq|"
-                      r"smart-?seq|split-?seq|sci-rna)", re.I)
+                      r"smart-?seq|split-?seq|sci-rna|single[- ](cell|nucle(us|i))[- ](rna|transcript)|"
+                      r"seq-?well|mars-?seq|cite-?seq|bd rhapsody|"
+                      r"10x visium|visium (hd|spatial|ffpe|cytassist)|spatial(ly resolved)? transcriptom|slide-?seq|"
+                      r"stereo-?seq|merfish|geomx|cosmx|xenium)", re.I)
 
 
 def single_cell_samples(project, sample_ids):
@@ -144,11 +164,73 @@ def single_cell_reason(run):
     src = (run.get("library_source") or "").upper()
     if "SINGLE CELL" in src:
         return f"library source is '{run['library_source']}'"
-    for field in ("library_construction_protocol", "experiment_title", "study_title", "library_name"):
+    for field in ("library_construction_protocol", "experiment_title", "study_title", "library_name",
+                  "library_strategy", "sample_title"):
         m = SC_WORDS.search(run.get(field) or "")
         if m:
             return f"{field.replace('_', ' ')} mentions '{m.group(0)}'"
     return None
+
+
+def _origin(rec):
+    """What identifies the reads of a sample for a declaration about them."""
+    o = rec.get("original") or {}
+    return [rec.get("accession") or "", str(o.get("r1") or rec.get("r1") or ""), str(o.get("r2") or rec.get("r2") or "")]
+
+
+def undeclared(project, sample_ids):
+    """Samples for which nobody has stated yet that they are bulk RNA-seq (or whose reads were replaced since). A run of
+    an archive stays the same library when it is downloaded; it is asked about again only if its reads show a reason."""
+    known = (project.state.get("library_declaration") or {}).get("samples") or {}
+
+    def ask(s):
+        old, now = known.get(s), _origin(project.samples[s])
+        if old and now[0] and old[0] == now[0]:
+            return not old[1] and _short_mate(project, s)
+        return old != now
+    return [s for s in sample_ids if ask(s)]
+
+
+def _short_mate(project, sid):
+    """True if one mate is as short as the cell barcode read of single-cell kits."""
+    lengths = []
+    rec = project.samples[sid]
+    for f in project.fastqs(sid, trimmed=False) if rec.get("r1") and rec.get("r2") else ():
+        try:
+            with (gzip.open if str(f).endswith(".gz") else open)(f, "rb") as fh:
+                fh.readline()
+                lengths.append(len(fh.readline(100_000).strip()))
+        except (OSError, EOFError):
+            pass
+    return len(lengths) == 2 and 24 <= min(lengths) <= 32 and max(lengths) >= 50
+
+
+def declare_bulk(project, sample_ids, source, evidence):
+    d = project.state.get("library_declaration") or {}
+    project.state["library_declaration"] = {
+        "library": "bulk", "source": source, "declared_at": datetime.now().isoformat(timespec="seconds"),
+        "evidence": evidence, "samples": {**(d.get("samples") or {}),
+                                          **{s: _origin(project.samples[s]) for s in sample_ids}}}
+    project.save()
+
+
+def library_evidence(project, sample_ids):
+    """What is known about the kind of library. None of it can prove a bulk protocol."""
+    out, described, short = [], {}, []
+    for sid in sample_ids:
+        rec = project.samples[sid]
+        meta = rec.get("metadata") or {}
+        text = ", ".join(str(meta[k]) for k in ("library_strategy", "library_source", "library_selection") if meta.get(k))
+        described.setdefault(text, []).append(sid)
+        if _short_mate(project, sid):
+            short.append(sid)
+    for text, ids in described.items():
+        out.append(f"{len(ids)} sample(s): " + (f"the archive says {text}" if text else "nothing is known about the library"))
+    if short:
+        out.append(f"WARNING: one mate of {', '.join(short[:5])} is only 24 to 32 bases long, as in many single-cell "
+                   "kits, where it holds the cell barcode")
+    return out
+
 
 def _runs_for_experiments(srx_list):
     """Runs for many SRA experiments: query each parent study once instead of every experiment."""

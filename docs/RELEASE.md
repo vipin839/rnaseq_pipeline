@@ -3,6 +3,23 @@
 The version is defined in exactly one place, `src/rnaseq_pipeline/__init__.py` (`__version__`). `pyproject.toml` reads
 it, and `tests/unit/test_release.py` fails if the CHANGELOG top entry or the Bioconda recipe disagree.
 
+## Release 1.2.0 (1 January 2027)
+
+What was tested, and where, is in docs/verification_results.md. The tag `v1.2.0` marks the source; the GitHub release, PyPI and
+Bioconda are separate steps, done only on the owner's request. Before they are done:
+
+1. CI must be green on the released commit: it is the only test on Ubuntu 22.04 and on Linux outside WSL2. It runs every
+   test, none skipped, on Ubuntu 22.04 with Python 3.10 and on Ubuntu 24.04 with Python 3.13, and the fast tests on all versions between.
+2. The recipe has no checksum on purpose (`sha256: none-yet…`): it can only be made from the published tag (step 5).
+3. Publish `install.sh`, `SHA256SUMS` and the wheel **together** as files of the GitHub release:
+   `cp packaging/bootstrap/install.sh dist/ && (cd dist && sha256sum *.whl *.tar.gz install.sh > SHA256SUMS)`.
+   Then test it from a new user account with the files downloaded from the release page. Only after that write the download command
+   into docs/INSTALLATION.md; no address is given there now, because there is none yet.
+4. Tell users of 1.1.2 about the exchanged-reads defect (first entry in CHANGELOG.md, 1.2.0).
+
+If a release turns out to be broken: do not replace its files. Yank it on PyPI (it stays installable by exact version), publish a
+corrected version, and tell users how to go back (docs/INSTALLATION.md, "Upgrade, go back, remove").
+
 ## Release 1.1.2 (19 October 2026)
 
 Packaging release: the distribution is renamed `bulk-rnaseq-pipeline` (PyPI refuses `rnaseq-pipeline` as too similar
@@ -36,16 +53,20 @@ and the health check uses the QC step's FastQC options. Verified locally (lint, 
 2. Add the `## X.Y.Z — YYYY-MM-DD` entry at the top of `CHANGELOG.md`. Describe behaviour changes as
    old → new → reason → consequence.
 3. Update `{% set version = "X.Y.Z" %}` in `packaging/bioconda/bulk-rnaseq-pipeline/meta.yaml` and reset `build: number` to 0.
-4. Update `docs/VERIFICATION_MATRIX.md` for any requirement whose status changed.
+4. New versions of the scientific programs: change `src/rnaseq_pipeline/envs/*.yml`, then run
+   `packaging/update_locks.sh /path/to/micromamba`, and all tests below. The lock files are what `--setup` installs.
+5. Update `CITATION.cff`, and `docs/verification_results.*` from the final test run (docs/TESTING.md).
 
 ## 2. Verify locally (all must pass)
 
 ```bash
-ruff check src tests
-pytest tests                                       # with the scientific tools available
+ruff check src tests benchmarks packaging
+pytest tests                                       # with the scientific tools available; faster: docs/TESTING.md
 RNASEQ_PACKAGING_TESTS=1 pytest tests/packaging
-python -m build && twine check dist/*
+rm -rf dist && python -m build && twine check dist/*
 rnaseq-pipeline --check                            # HEALTH: PASS or WARNING, never FAIL
+packaging/acceptance.sh COMMAND NEW_FOLDER dist/*.whl     # for a copy installed with pip, with install.sh and with conda
+python benchmarks/fault_study.py NEW_FOLDER               # "false acceptance" and "false alarm" must be 0
 ```
 
 Then run the synthetic truth dataset through the CLI and compare it with the previous release (see docs/TESTING.md):

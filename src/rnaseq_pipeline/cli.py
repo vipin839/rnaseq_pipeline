@@ -11,27 +11,42 @@ from pathlib import Path
 
 import yaml
 
-from . import doctor, headless, project_health
-from . import (PipelineError, Terminated, install_signal_handlers, UserAbort, __version__, alignment, data_manager, dependency_manager, entrez, environment_manager, logger, reference_manager, runner, storage, system_check, ui, workflow)
+from . import dashboard, doctor, export, headless, migrations, project_health, relocate, samplesheet
+from . import (PipelineError, Terminated, USER_STATE_DIR, install_signal_handlers, UserAbort, __version__, alignment, data_manager, dependency_manager, entrez, environment_manager, logger, reference_manager, runner, storage, system_check, ui, workflow)
 from . import config as C
 from . import validators as V
 from .project import DEFAULT_PROJECTS_DIR, Project
 
-BANNER = f"""
-===========================================================
-        BULK RNA-seq ANALYSIS PIPELINE
-                 Version {__version__}
-===========================================================
+MAIN_MENU = ["New project", "Resume a project", "Validate a project (reads everything, changes nothing)",
+             "Setup and repair (programs)", "References (genomes)", "Results (reports)", "Settings", "Exit"]
+# setting: what it does; everything else is reached by its name
+COMMON_SETTINGS = {
+    "threads": "processor cores to use ('auto' or a number)",
+    "max_memory_gb": "memory limit in GB ('auto' or a number)",
+    "alpha": "limit for the adjusted p-value",
+    "log2fc_threshold": "smallest change, as log2 (1 means twofold)",
+    "trim_adapters": "trimming: ask, always or never",
+}
 
-Language architecture:
-Python -> preprocessing / QC / alignment / quantification
-R      -> DESeq2 / differential expression / downstream analysis
-"""
+
+PROJECT_MENU = [
+    "Continue (run the remaining steps)", "Run one step again", "Select samples (all or some)",
+    "Samples: state, leave out, take back", "Choose or replace the reads", "Change the reference",
+    "Groups and comparisons (edit and confirm)", "Clean up intermediate files", "Dry run (show what would run)",
+    "Return to main menu", "All steps in detail", "Report", "Compare two runs",
+    "Write a bundle (share or archive)", "Check everything (reads all files, changes nothing)",
+    "Does a result depend on one sample? (optional; repeats the test without each sample)"]
+
+
+def file_problem(e):
+    return PipelineError("a file or folder could not be used", cause=str(e),
+                         remedy="check that it exists, that you may write to it and that the disk is not full")
 
 
 class App:
     def __init__(self, args):
         self.args = args
+        self.failed = False              # the last action in a project menu ended with an error
         self.cfg = C.load()
         self.config_sources = [str(C.DEFAULT_CONFIG)]
         overrides = []
@@ -77,12 +92,12 @@ class App:
     def headless_run(self, root, decisions=None, events=None):
         """Run the remaining steps without prompts (see headless.py / docs/HEADLESS_CONTRACT.md)."""
         p = Project.open(root)
-        session = headless.Session(p.root, decisions, events)   # ContractError for a bad decisions file
+        p.lock()                        # before anything is written: another run may own the project
         try:
-            p.lock()
-        except PipelineError as e:
-            session.close()
-            raise e
+            session = headless.Session(p.root, decisions, events)   # ContractError for a bad decisions file
+        except BaseException:
+            p.unlock()
+            raise
         logger.attach_project(p.path("logs"))
         ui.HEADLESS = session
         session.capture_output()
@@ -126,13 +141,18 @@ class App:
 
     # ------------------------------------------------------------------ main menu
     def main_menu(self):
-        print(BANNER)
+        first = True
         while True:
+            c = None
             try:
-                c = ui.choose("MAIN MENU", ["Start New RNA-seq Project", "Resume Existing Project",
-                                            "Validate Existing Project", "Manage Dependencies / Environment",
-                                            "Manage Reference Databases", "View Previous Reports",
-                                            "Pipeline Configuration", "Exit"])
+                ui.header("BULK RNA-seq ANALYSIS PIPELINE")
+                gone = dashboard.home(self)
+                if first and gone and sys.stdin.isatty() and sys.stdout.isatty():
+                    first = False
+                    self.offer_setup()
+                    continue
+                first = False
+                c = ui.choose("MAIN MENU", MAIN_MENU)
                 if c == 7:
                     print("Goodbye.")
                     return 0
@@ -144,8 +164,28 @@ class App:
                     return 0
             except PipelineError as e:
                 ui.explain_failure(e)
+            except OSError as e:
+                ui.explain_failure(file_problem(e))
+            except Terminated:
+                raise
+            except KeyboardInterrupt:
+                if c is None:                    # at the menu itself: leave the program
+                    raise
+                print()
+                ui.info("interrupted: nothing was accepted; you are back at the main menu")
             finally:
                 logger.detach_project()
+
+    def offer_setup(self):
+        """First start without the scientific programs: show what an installation would do and ask."""
+        from . import setup_runtime
+        print()
+        print(ui.fill("The scientific programs are not on this computer yet. They can be installed now, only for your "
+                      "user and without administrator rights. You see the size and the place before you agree."))
+        if ui.ask_yes_no("Show the installation?", True):
+            setup_runtime.run(app=self)
+            self.envs = environment_manager.Environments(self.cfg)
+            self.envs.activate()
 
     # ------------------------------------------------------------------ 1. new project
     def new_project(self):
@@ -162,7 +202,7 @@ class App:
                                 remedy="fix the problems above (or choose another location) and retry")
         if not self.check_dependencies(quiet=True):
             if not ui.ask_yes_no("Some required software is missing. Continue creating the project anyway? "
-                                 "(tools can be installed later from main menu 4)", default=True):
+                                 "(they can be installed later: main menu 4)", default=True):
                 return
         name = ui.ask("Project name", validator=V.project_name)
         loc = ui.ask("Parent directory for the project", default=str(self.projects_dir),
@@ -177,33 +217,62 @@ class App:
             raise PipelineError(f"location {loc} is not suitable", remedy="choose a directory on an ext4/xfs disk")
         p = Project.create(name, loc, base_config=self.cfg)
         p.lock()
+        try:
+            self._set_up_project(p, name, linfo)
+        finally:
+            p.unlock()
+
+    def _set_up_project(self, p, name, linfo):
         logger.attach_project(p.path("logs"))
-        (p.path("pipeline_manifest", "system_information.txt")).write_text(
-            "\n".join(f"{k}: {v}" for k, v in linfo.items()) + "\n")
+        created_on = p.path("pipeline_manifest", "system_at_creation.txt")   # the report writes its own record later
+        created_on.write_text("\n".join(f"{k}: {v}" for k, v in linfo.items()) + "\n")
         ctx = self.context(p)
-        ctx.cp.write("project_initialized", [p.path("pipeline_manifest", "system_information.txt")],
+        ctx.cp.write("project_initialized", [created_on],
                      params={"name": name})
         ui.ok(f"project created: {p.root}")
         try:
             self.choose_data(p)
             self.select_reference(p)
-        except UserAbort:
-            p.unlock()
-            ui.info(f"project '{p.name}' was saved without complete inputs. Open it again with "
-                    "'Resume Existing Project' and you will be asked for the missing data/reference.")
+        except (UserAbort, KeyboardInterrupt):
+            ui.info(f"project '{p.name}' was saved without complete inputs. Open it again with 2 (Resume a project) "
+                    "and you will be asked for what is missing.")
             raise
         self.optional_databases(p)
         self.select_samples(p)
+        self.preview_work(p)
         if ui.ask_yes_no("Start the pipeline now?", default=True):
             workflow.run_pipeline(self.context(p))
-        p.unlock()
+
+    def preview_work(self, p):
+        """What a new project will do and need, before the first large download or calculation."""
+        ctx = self.context(p)
+        rows, need = [], 0.0
+        for i, st in enumerate(workflow.STAGES, 1):
+            try:
+                gb = st.estimate_gb(ctx)
+            except (OSError, KeyError, ValueError, TypeError, PipelineError):
+                gb = None                        # depends on files that do not exist yet
+            need += gb or 0
+            rows.append((i, st.title, "yes" if st.key in dashboard.DECISIONS else "",
+                         "later" if gb is None else f"{gb:.1f} GB" if gb >= 0.05 else ""))
+        ui.section("WHAT WILL RUN")
+        ui.table(rows, ["#", "Step", "Asks you", "Disk space"], max_col=60)
+        units = {p.samples[s].get("bio_unit") or s for s in ctx.samples}
+        ui.kv([("Samples", f"{len(units)} biological samples from {len(ctx.samples)} sequencing runs"),
+               ("Reads", f"{p.state.get('read_type') or 'type not known yet'}"),
+               ("Disk space", f"at least {need:.1f} GB as far as known now; {ctx.sysinfo['disk_free_gb']:.0f} GB are free"),
+               ("Computer", f"{ctx.threads} of {ctx.sysinfo['cpu_cores']} cores, "
+                            f"{ctx.sysinfo['ram_total_gb']:.0f} GB memory")])
+        print(ui.fill("Each large step is shown before it starts. You can stop at any time and continue later."))
 
     # ------------------------------------------------------------------ data input
     def choose_data(self, p):
         while True:
             c = ui.choose("DATA INPUT", ["Search NCBI for a dataset (keywords / fields, no accession needed)",
                                          "NCBI SRA accession(s)", "NCBI GEO accession", "ENA accession(s)",
-                                         "Local FASTQ files", "Existing project data"])
+                                         "Local FASTQ files", "Existing project data",
+                                         "Local FASTQ files listed in a sample sheet (TSV or CSV)",
+                                         "Write an empty sample sheet to fill in"])
             try:
                 if c == 0:
                     self._entrez_search(p)
@@ -211,6 +280,14 @@ class App:
                     self._public(p, {1: "sra", 2: "geo", 3: "ena"}[c])
                 elif c == 4:
                     self._local(p)
+                elif c == 6:
+                    self._sheet(p)
+                elif c == 7:
+                    target = ui.ask("Name of the new sheet", default=str(Path.cwd() / "samples.tsv"))
+                    ui.ok(f"written: {samplesheet.write_template(target)}")
+                    print(ui.fill("Fill it in with a spreadsheet program or an editor, save it as text (TSV or CSV), "
+                                  "then choose 7."))
+                    continue
                 else:
                     samples = data_manager.existing_project_fastqs(p)
                     self._confirm_local(p, samples, mode="symlink", source="existing")
@@ -415,20 +492,79 @@ class App:
                                                              "Copy into project (uses extra disk)"])]
         self._confirm_local(p, samples, mode, "local")
 
-    def _confirm_local(self, p, samples, mode, source):
+    def _sheet(self, p):
+        path = ui.ask("Sample sheet", validator=lambda v: str(V.existing_file(v)))
+        samples, groups = samplesheet.read(path)
+        mode = ["symlink", "copy"][ui.choose("Import mode", ["Symlink (no duplication; recommended)",
+                                                             "Copy into project (uses extra disk)"])]
+        self._confirm_local(p, samples, mode, "local")
+        p.state["sheet_groups"] = groups or None
+        p.save()
+        if groups:
+            ui.info("the columns " + ", ".join(next(iter(groups.values()))) + " will be shown to you again when the "
+                    "groups are confirmed")
+
+    def _edit_samples(self, samples):
+        """Correct a sample list by keyboard. Returns the list, or raises ValueError when it was given up."""
+        while True:
+            c = ui.choose("CORRECT THE SAMPLE LIST", [
+                "Change the name of a sample", "Say which runs belong to the same biological sample",
+                "Leave samples out", "Write the list to a sheet, to correct it in a spreadsheet program",
+                "The list is correct now", "Give up this list"], default=4)
+            if c == 4:
+                return samples
+            if c == 5:
+                raise ValueError("the sample list was not accepted; files are paired by names such as "
+                                 "<sample>_R1.fastq.gz and <sample>_R2.fastq.gz, or by a sample sheet")
+            if c == 3:
+                target = ui.ask("Name of the new sheet", default=str(Path.cwd() / "samples.tsv"))
+                ui.ok(f"written: {samplesheet.write(target, samples)}")
+                raise ValueError("correct the sheet, save it, then choose 7 (sample sheet)")
+            names = [f"{s['id']}  ({s['r1'].name}; biological sample {s['bio_unit']})" for s in samples]
+            if c == 0:
+                s = samples[ui.choose("Which sample?", names)]
+                used = {x["id"].casefold() for x in samples if x is not s}
+
+                def free(v, used=used):
+                    v = V.sample_name(v)
+                    if v.casefold() in used:
+                        raise ValueError("this name is used already (capital and small letters count as the same)")
+                    return v
+                old, s["id"] = s["id"], ui.ask("New name", default=s["id"], validator=free)
+                if s["bio_unit"] == old:
+                    s["bio_unit"] = s["id"]
+            elif c == 1:
+                print(ui.fill("Runs of one biological sample are the same animal, plant or culture sequenced more than "
+                              "once. Their reads are added together. Do not join different individuals."))
+                idx = ui.choose_many("Runs of one biological sample", names)
+                unit = ui.ask("Name of this biological sample", default=samples[idx[0]]["bio_unit"],
+                              validator=V.sample_name)
+                for i in idx:
+                    samples[i]["bio_unit"] = unit
+            else:
+                idx = set(ui.choose_many("Leave out", names))
+                if len(idx) == len(samples):
+                    ui.error("at least one sample is needed")
+                    continue
+                samples = [s for i, s in enumerate(samples) if i not in idx]
+            self._show_samples(samples)
+
+    def _show_samples(self, samples):
         ui.section("DETECTED SAMPLES")
         ui.table([(s["id"], s["bio_unit"], s["r1"].name, s["r2"].name if s["r2"] else "-") for s in samples],
-                 ["Sample", "Biological unit", "R1", "R2"])
-        layout = "paired-end" if samples[0]["r2"] else "single-end"
-        ui.info(f"{len(samples)} sample(s), {layout}")
-        if not ui.ask_yes_no("Is this sample list and read type correct?", default=True):
-            if ui.ask_yes_no("Rename samples?", default=False):
-                for s in samples:
-                    s["id"] = ui.ask(f"  name for {s['r1'].name}", default=s["id"], validator=V.sample_name)
-                if len({s['id'] for s in samples}) != len(samples):
-                    raise ValueError("sample names must be unique")
-            else:
-                raise ValueError("sample detection rejected; rename files as <sample>_R1/_R2.fastq.gz and retry")
+                 ["Sample", "Biological sample", "R1", "R2"])
+        units = {}
+        for s in samples:
+            units.setdefault(s["bio_unit"], []).append(s["id"])
+        ui.info(f"{len(samples)} sample(s), {'paired-end' if samples[0]['r2'] else 'single-end'}")
+        for u, ids in units.items():
+            if len(ids) > 1:
+                ui.warn(f"{', '.join(ids)} are taken as one biological sample ({u}); their reads are added together")
+
+    def _confirm_local(self, p, samples, mode, source):
+        self._show_samples(samples)
+        while not ui.ask_yes_no("Is this sample list and read type correct?", default=True):
+            samples = self._edit_samples(samples)
         if source == "existing":
             for s in samples:
                 p.add_sample(s["id"], source="local", layout="PAIRED" if s["r2"] else "SINGLE", bio_unit=s["bio_unit"],
@@ -668,43 +804,112 @@ class App:
     def project_menu(self, p):
         while True:
             ctx = self.context(p)
-            workflow.show_status(ctx)
-            c = ui.choose(f"PROJECT: {p.name}", [
-                "Continue pipeline (run remaining stages)", "Re-run a specific stage", "Select samples (all / subset)",
-                "Samples: status / re-include failed", "Choose or replace the data source",
-                "Change reference", "Experimental design (edit / confirm)", "Clean up intermediate files",
-                "Dry run (show what would be executed)", "Return to main menu"])
-            if c == 0:
-                self.ensure_inputs(p)
-                workflow.run_pipeline(self.context(p))
-            elif c == 1:
-                i = ui.choose("Stage", [s.title for s in workflow.STAGES])
-                st = workflow.STAGES[i]
-                if ctx.cp.exists(st.key) and ui.ask_yes_no(
-                        f"Mark '{st.title}' for re-run? (outputs are kept; downstream stages will re-run)", True):
-                    ctx.cp.invalidate(st.key, "re-run requested by user")
-                workflow.run_pipeline(self.context(p), from_stage=st.key)
-            elif c == 2:
-                self.select_samples(p)
-            elif c == 3:
-                self.samples_menu(p)
-            elif c == 4:
-                if p.samples:
-                    self.replace_data(p)
-                else:
-                    self.choose_data(p)
-            elif c == 5:
-                self.select_reference(p)
-            elif c == 6:
-                if ctx.cp.exists("design_confirmed"):
-                    ctx.cp.invalidate("design_confirmed", "design edited by user")
-                workflow.run_pipeline(self.context(p), from_stage="design_confirmed", only="design_confirmed")
-            elif c == 7:
-                self.cleanup(ctx)
-            elif c == 8:
-                self.dry_run(p)
-            else:
+            dashboard.show(ctx)
+            c = ui.choose(f"PROJECT: {p.name}", PROJECT_MENU, groups={0: "Work", 2: "Inputs", 7: "Other", 10: "Look and share"})
+            if c == 9:
                 return
+            try:
+                self.failed = False
+                self.project_action(p, ctx, c)
+            except UserAbort as e:
+                if str(e) == "input closed":
+                    raise
+                ui.info(f"back at the project menu ({e})")
+            except PipelineError as e:
+                self.failed = True               # a script that ends after this gets exit code 1
+                ui.explain_failure(e)
+                p.reload()
+            except OSError as e:
+                self.failed = True
+                ui.explain_failure(file_problem(e))
+                p.reload()
+            except Terminated:
+                raise
+            except KeyboardInterrupt:
+                print()
+                ui.info("interrupted: nothing further was accepted; you are back at the project menu")
+                p.reload()
+
+    def project_action(self, p, ctx, c):
+        if c == 0:
+            self.ensure_inputs(p)
+            workflow.run_pipeline(self.context(p))
+        elif c == 1:
+            i = ui.choose("Stage", [s.title for s in workflow.STAGES])
+            st = workflow.STAGES[i]
+            force = set()
+            if ctx.cp.exists(st.key):
+                dashboard.show_affected(ctx, [st.key], "STEPS THAT USE THIS RESULT")
+                ui.info("'Run again' repeats the whole step and reuses nothing. 'Continue pipeline' instead only "
+                        "completes what is missing or changed, and keeps samples that are verified.")
+                if not ui.ask_yes_no(f"Run '{st.title}' again from the start? (later steps are repeated only if "
+                                     "the result changes)", True):
+                    ui.info("nothing was changed")
+                    return
+                force = {st.key}
+            workflow.run_pipeline(self.context(p), from_stage=st.key, force=force)
+        elif c == 2:
+            self.select_samples(p)
+        elif c == 3:
+            self.samples_menu(p)
+        elif c == 4:
+            if p.samples:
+                self.replace_data(p)
+            else:
+                self.choose_data(p)
+        elif c == 5:
+            if dashboard.show_affected(ctx, ["reference_ready"], "ANOTHER REFERENCE CHANGES") and not ui.ask_yes_no(
+                    "Choose another reference?", True):
+                ui.info("nothing was changed")
+                return
+            self.select_reference(p)
+        elif c == 6:
+            dashboard.show_affected(ctx, ["design_confirmed"], "OTHER GROUPS CHANGE")
+            # the confirmed design stays in force until another one is confirmed
+            workflow.run_pipeline(self.context(p), from_stage="design_confirmed", only="design_confirmed",
+                                  force={"design_confirmed"})
+        elif c == 7:
+            self.cleanup(ctx)
+        elif c == 8:
+            self.dry_run(p)
+        elif c == 10:
+            dashboard.show_steps(ctx)
+        elif c == 11:
+            self.show_report(p)
+        elif c == 12:
+            dashboard.show_compare(p)
+        elif c == 13:
+            kind = ["results", "project"][ui.choose("BUNDLE", [
+                "Results for sharing or publication (without folder names of this computer)",
+                "The whole project, to continue it on another computer"], default=0)]
+            target = ui.ask("Name of the bundle", default=str(p.root.parent / f"{p.name}_{kind}.zip"))
+            self.export(p, target, kind)
+        elif c == 14:
+            overall, rows, pending = project_health.check(p.root)
+            project_health.show(p.root, overall, rows, pending)
+        elif c == 15:
+            from . import sensitivity
+            sensitivity.run(ctx, list(sensitivity.RULES)[ui.choose("LOW-COUNT FILTER", [
+                f"{x[0].upper()}{x[1:]}" for x in sensitivity.RULES.values()], default=0)])
+
+    def show_report(self, p):
+        r = p.path("reports", "final_pipeline_report.html")
+        if not r.is_file():
+            ui.info("there is no report yet; it is written by the last step")
+            return
+        state = dashboard.steps(self.context(p))[-1]["state"]
+        if state != "verified":
+            ui.warn(f"this report is out of date ({state}): something it depends on has changed")
+        self.open_file(r)
+
+    def open_file(self, path):
+        opener = shutil.which("wslview") or shutil.which("xdg-open")
+        ui.info(f"report: {path}")
+        if opener and ui.ask_yes_no("Open it in the browser?", True):
+            subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        elif not opener:
+            ui.info("open this file in a browser")
 
     def ensure_inputs(self, p):
         """A project must have usable samples and a reference before the pipeline can run: fix what is missing."""
@@ -756,18 +961,25 @@ class App:
         if done and not ui.ask_yes_no(f"{len(done)} completed step(s) depend on the current samples and will be "
                                       "re-run with the new data. Continue?", default=False):
             raise UserAbort("data source kept")
-        for key in done:
-            cp.invalidate(key, "data source replaced")
-        n = len(p.samples)
+        # the present records stay valid until new reads were really chosen
+        before, n = json.loads(json.dumps(p.state)), len(p.samples)
         for k in ("samples", "accessions"):
             p.state[k] = {} if k == "samples" else []
         for k in ("data_source", "read_type", "organism_hint", "selected_samples", "qc_decision",
-                  "strandedness", "design", "design_draft", "count_units", "count_unit_runs"):
+                  "strandedness", "design", "design_draft", "count_units", "count_unit_runs", "sheet_groups",
+                  "library_declaration"):
             p.state[k] = None
-        p.save()
+        try:
+            self.choose_data(p)
+        except BaseException:
+            p.state = before
+            p.save()
+            ui.info("the earlier samples were kept")
+            raise
+        for key in done:
+            cp.invalidate(key, "data source replaced")
         p.log_event(f"data source replaced ({n} sample record(s) removed; files kept)")
-        ui.ok(f"removed {n} sample record(s); downloaded files were kept on disk")
-        self.choose_data(p)
+        ui.ok(f"removed {n} earlier sample record(s); downloaded files were kept on disk")
 
     def samples_menu(self, p):
         rows = [(s, r.get("status"), r.get("failed_stage") or "", (r.get("fail_reason") or "")[:60])
@@ -807,6 +1019,9 @@ class App:
         cleaned = ctx.project.state.setdefault("cleaned_files", [])
         for i in idx:
             f = cands[i][0]
+            if f.is_symlink() or not f.resolve().is_relative_to(ctx.project.root):
+                ui.warn(f"{ctx.project.rel(f)} is a link or lies outside this project; not deleted")
+                continue
             if f.is_dir():
                 shutil.rmtree(f)
             else:
@@ -854,12 +1069,19 @@ class App:
 
     # ------------------------------------------------------------------ 3. validate
     def validate_project(self):
-        p = self.open_project(self.pick_project())
+        p = Project.open(self.pick_project())
+        ui.info("reading every recorded file and repeating the checks of each step (nothing is changed)")
+        overall, rows, pending = project_health.check(p.root)
+        project_health.show(p.root, overall, rows, pending)
+        if any("--relink" in r[3] for r in rows) and ui.ask_yes_no(
+                "Were the files outside the project moved, and do you want to give their new place?", False):
+            old = ui.ask("Folder where they were", allow_empty=False)
+            self.relink(p, old, ui.ask("Folder where they are now", allow_empty=False))
+        if not p.path("checkpoints", "fastq_verified.json").exists() or not os.access(p.root, os.W_OK):
+            return
+        p = self.open_project(p.root)
         try:
             ctx = self.context(p)
-            ui.info("deep validation: re-hashing all recorded outputs and re-running stage integrity checks")
-            overall, rows, pending = project_health.check(p.root)
-            project_health.show(p.root, overall, rows, pending)
             if ctx.cp.exists("fastq_verified") and ui.ask_yes_no(
                     "Also re-read every FASTQ file end-to-end (slow for large data)?", False):
                 cache = p.path("data", "metadata", "fastq_validation_cache.json")
@@ -872,6 +1094,73 @@ class App:
                 (ui.ok("all FASTQ files valid") if not fails else ui.error(f"FASTQ problems: {list(fails)}"))
         finally:
             p.unlock()
+
+    def export(self, p, target, kind="results", include=(), yes=False):
+        files, left = export.contents(p, kind, include)
+        ui.section("BUNDLE")
+        ui.kv([("Project", p.root), ("Kind", kind), ("Files", len(files)),
+               ("Size before packing", f"{export.size(files) / 1e9:.2f} GB"), ("Bundle", target)])
+        for x in left:
+            ui.warn(f"not included: {x}")
+        if kind == "project":
+            ui.warn("this kind keeps folder names of this computer; use the kind 'results' for publication")
+        if not yes and not ui.ask_yes_no("Write this bundle?", True):
+            ui.info("nothing was written")
+            return 0
+        path, _, _ = export.write(p, target, kind, include)
+        ui.ok(f"written and checked: {path} ({path.stat().st_size / 1e6:.1f} MB)")
+        return 0
+
+    def migrate(self, p, what):
+        new, notes = migrations.pending(p.state)
+        if what == "preview":
+            for x in notes or ["the project file is up to date"]:
+                print(f"  {x}")
+            return 0
+        if what == "undo":
+            p.lock(prepare=False)
+            try:
+                ui.ok(f"the earlier project file is back; the newer one is kept as {p.rel(migrations.rollback(p))}")
+            finally:
+                p.unlock()
+            return 0
+        p.lock()
+        p.unlock()
+        ui.ok("the project file is up to date" + (f" ({len(notes)} change(s) made)" if notes else ""))
+        return 0
+
+    def relink(self, p, old, new, yes=False):
+        """Point a project at files that were moved, after comparing them with their recorded checksums."""
+        rows = relocate.plan(p, old, new)
+        ui.section("MOVED FILES")
+        base = os.path.abspath(os.path.expanduser(new))
+        ui.info(f"new folder: {base}")
+        ui.table([(os.path.relpath(b, base), s) for _, b, s in rows] or [("nothing in this project refers to the old folder", "-")],
+                 ["New location", "Compared with the recorded checksum"], max_col=90)
+        unknown = [r for r in rows if r[2] == relocate.UNKNOWN]
+        bad = [r for r in rows if r[2] in (relocate.DIFFERENT, relocate.MISSING)]
+        if not rows or bad:
+            ui.error(f"{len(bad)} of {len(rows)} file(s) could not be confirmed; nothing was changed"
+                     if rows else "nothing to change")
+            return False
+        if unknown:
+            ui.warn(f"{len(unknown)} file(s) were recorded without a checksum by an older version, so it cannot be "
+                    "shown that they are the same")
+            if yes:
+                ui.error("nothing was changed; run this without --yes to decide")
+                return False
+        question = "Are you sure that these are the same files, and record the new location?" if unknown else \
+            f"All {len(rows)} are identical. Record the new location?"
+        if not yes and not ui.ask_yes_no(question, False):
+            ui.info("nothing was changed")
+            return False
+        p.lock()
+        try:
+            backup = relocate.apply(p, old, new, accept_unknown=bool(unknown))
+        finally:
+            p.unlock()
+        ui.ok(f"new location recorded; the previous records are kept in {p.rel(backup)}")
+        return True
 
     # ------------------------------------------------------------------ 4. dependencies
     def check_dependencies(self, quiet=False):
@@ -887,7 +1176,8 @@ class App:
         return not bad
 
     def manage_dependencies(self):
-        ui.header("DEPENDENCIES / ENVIRONMENT")
+        from . import setup_runtime
+        ui.header("SETUP AND REPAIR")
         ui.kv([("Conda/mamba", self.envs.conda_bin() or "not found"),
                ("Tools env", self.envs.prefix("tools") or f"{self.envs.names['tools']} (not created)"),
                ("R env", self.envs.prefix("r") or f"{self.envs.names['r']} (not created)")])
@@ -897,16 +1187,22 @@ class App:
         c = ui.choose("OPTIONS", ["Install missing components (asks before running anything)",
                                   "Install optional annotation packages (GO/Reactome, OrgDb)",
                                   "Export environment records (environment.yml, versions, system info)",
-                                  "Return"])
-        log = Path.home() / ".rnaseq_pipeline" / "install.log"
+                                  "Return",
+                                  "Install or repair all programs automatically (recommended; asks first)"])
+        log = USER_STATE_DIR / "install.log"
         if c == 0:
             if dependency_manager.interactive_install(self.envs, tools, r_info, r_pkgs, log):
                 self.envs = environment_manager.Environments(self.cfg)
                 self.envs.activate()
                 self.check_dependencies()
+        elif c == 4 or (c == 1 and setup_runtime.active(self.cfg)):
+            # an installation made by this program is replaced as a whole and tested, never changed in place
+            setup_runtime.run(app=self, extras=True if c == 1 else None)
+            self.envs = environment_manager.Environments(self.cfg)
+            self.envs.activate()
         elif c == 1:
             cat = C.load_catalog()
-            orgdbs = {k: v["bioc_orgdb"] for k, v in cat["organisms"].items()}
+            orgdbs = {k: v["bioc_orgdb"] for k, v in cat["organisms"].items() if v.get("bioc_orgdb")}
             i = ui.choose("Organism", list(orgdbs))
             pkgs = ["bioconductor-clusterprofiler", "bioconductor-" + orgdbs[list(orgdbs)[i]].lower(),
                     "bioconductor-reactomepa"]
@@ -915,7 +1211,7 @@ class App:
             if ui.ask_yes_no("Proceed? (~0.5 GB)", False):
                 self.envs.run_install(cmd, log)
         elif c == 2:
-            out = Path.home() / ".rnaseq_pipeline" / "environment_export"
+            out = USER_STATE_DIR / "environment_export"
             files = self.envs.export(out, self.sysinfo())
             for f in files:
                 ui.ok(str(f))
@@ -1020,7 +1316,13 @@ class App:
         if i >= len(found):
             return
         target = found[i]["dir"]
-        ui.warn(f"this permanently deletes {target} ({sizes[i]:.1f} GB). Projects using it will re-download.")
+        users = reference_manager.projects_using(target, Project.list_projects(self.projects_dir))
+        if users:
+            ui.error(f"not deleted: {target.name} is used by {', '.join(users)}. Choose another reference for these "
+                     "projects first (their results need it to be checked or continued)")
+            return
+        ui.warn(f"this permanently deletes {target} ({sizes[i]:.1f} GB). No project in {self.projects_dir} uses it; "
+                "projects in other folders would have to download it again.")
         if ui.ask(f"Type the folder name '{target.name}' to confirm", allow_empty=True, default="") != target.name:
             ui.info("cancelled")
             return
@@ -1036,28 +1338,29 @@ class App:
         ui.table(rows, ["Project", "Report"], max_col=90)
         have = [r for r in rows if r[1].endswith(".html")]
         if have and ui.ask_yes_no("Open a report in the browser?", False):
-            i = ui.choose("Report", [r[0] for r in have])
-            opener = shutil.which("wslview") or shutil.which("xdg-open")
-            if opener:
-                subprocess.Popen([opener, have[i][1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                ui.info(f"open this file in a browser: {have[i][1]}")
+            self.open_file(have[ui.choose("Report", [r[0] for r in have])][1])
 
     # ------------------------------------------------------------------ 7. configuration
     def configuration(self):
-        ui.header("PIPELINE CONFIGURATION")
+        ui.header("SETTINGS")
         c = ui.choose(None, ["View default configuration", "Edit a project's configuration", "Return"])
         if c == 0:
             print(C.DEFAULT_CONFIG.read_text())
         elif c == 1:
             p = self.open_project(self.pick_project())
             try:
-                cfg = p.config()
+                cfg, common = p.config(), list(COMMON_SETTINGS)
                 while True:
-                    key = ui.ask("Setting to change (dotted key, e.g. alpha or fastp_parameters.length_required; "
-                                 "blank to finish)", allow_empty=True, default="")
+                    ui.section("COMMON SETTINGS")
+                    ui.table([(i, k, json.dumps(C.get(cfg, k)), COMMON_SETTINGS[k]) for i, k in enumerate(common, 1)],
+                             ["#", "Setting", "Now", "Meaning"], max_col=60)
+                    print(ui.fill("Every other setting can be changed by its full name, for example "
+                                  "fastp_parameters.length_required; 1 (View default configuration) explains them."))
+                    key = ui.ask("Setting to change (number or name; blank to finish)", allow_empty=True, default="")
                     if not key:
                         break
+                    if key.isdigit() and 1 <= int(key) <= len(common):
+                        key = common[int(key) - 1]
                     if C.get(cfg, key) is None and key.split(".")[0] not in cfg:
                         ui.error(f"unknown setting {key}")
                         continue
@@ -1070,6 +1373,11 @@ class App:
                         for e in errs:
                             ui.error(e)
                         continue
+                    if dashboard.affected(self.context(p), dashboard.of_setting(key)):
+                        dashboard.show_affected(self.context(p), dashboard.of_setting(key))
+                        if not ui.ask_yes_no(f"Change {key}?", True):
+                            ui.info("nothing was changed")
+                            continue
                     cfg = trial
                     p.save_config(cfg)
                     ui.ok(f"{key} updated")
@@ -1087,9 +1395,36 @@ def parse_args(argv):
                                                         "(decisions and expensive steps still ask)")
     ap.add_argument("--check", action="store_true",
                     help="health check: system, configuration, tools (functional test), R/DESeq2, network; exit")
+    ap.add_argument("--setup", action="store_true",
+                    help="install the scientific programs for this user, or check and repair them (asks first; "
+                         "--yes: do not ask; --dry-run: show only)")
+    ap.add_argument("--extras", choices=["all", "none"],
+                    help="with --setup: also install the GO/Reactome packages and gene annotation of all organisms")
+    ap.add_argument("--repair", action="store_true", help="with --setup: make a new installation in any case")
+    ap.add_argument("--offline", action="store_true", help="with --setup: use only packages downloaded before")
+    ap.add_argument("--remove-setup", action="store_true",
+                    help="remove the programs --setup installed (projects and references are kept)")
+    ap.add_argument("--yes", action="store_true", help="accept without asking (with --setup, --remove-setup or --relink)")
     ap.add_argument("--quick", action="store_true", help="with --check: skip the functional and network tests")
     ap.add_argument("--validate-project", metavar="DIR",
                     help="re-verify a project (checkpoints, outputs, report, manifest) and print PROJECT HEALTH")
+    ap.add_argument("--relink", nargs=2, metavar=("OLD", "NEW"),
+                    help="with --project: files outside the project were moved from folder OLD to NEW; compares them "
+                         "with their recorded checksums, then records the new place (asks first; --yes to accept)")
+    ap.add_argument("--export", metavar="FILE.zip",
+                    help="with --project: write a bundle for sharing or archiving (shows the size and asks first)")
+    ap.add_argument("--export-kind", choices=["results", "project"], default="results",
+                    help="results: report, tables, plots, methods without folder names of this computer (default); "
+                         "project: the whole project folder")
+    ap.add_argument("--include", action="append", choices=["reads", "reference"],
+                    help="with --export-kind project: also add the linked reads or the reference files")
+    ap.add_argument("--verify-export", metavar="FILE", help="check a bundle, or the folder it was unpacked into")
+    ap.add_argument("--migrate", choices=["preview", "apply", "undo"],
+                    help="with --project: update the project file of an older version (a copy is kept)")
+    ap.add_argument("--sensitivity", nargs="?", const="declared", choices=["declared", "fixed"],
+                    help="with --project: repeat the finished DESeq2 test without each biological sample in turn "
+                         "(optional; primary results are not changed). declared: apply the low-count filter to the "
+                         "remaining samples (default); fixed: keep the number of samples it asks for")
     ap.add_argument("--runtime-env", choices=["tools", "r"],
                     help="print the path of the bundled conda environment file (for installing the tools)")
     hg = ap.add_argument_group("headless (non-interactive) interface, see docs/HEADLESS_CONTRACT.md")
@@ -1127,12 +1462,29 @@ def main(argv=None):
     ui.VERBOSE = args.verbose or bool(C.load().get("verbose"))
     logger.init_base_logging(args.verbose)
     install_signal_handlers()
+    ui.prepare_streams()
     runner.DRY_RUN = args.dry_run
     try:
         app = App(args)
+        if args.setup or args.remove_setup:
+            from . import setup_runtime
+            if args.remove_setup:
+                return setup_runtime.remove(app, args.yes, args.dry_run)
+            return setup_runtime.run(args.dry_run, args.yes, app, extras={"all": True, "none": False}.get(args.extras),
+                                     offline=args.offline, repair=args.repair)
+        if args.extras or args.offline or args.repair:
+            raise PipelineError("--extras, --offline and --repair only apply to --setup")
+        if args.yes and not (args.relink or args.export):
+            raise PipelineError("--yes only applies to --setup, --remove-setup, --relink and --export")
     except PipelineError as e:
         ui.explain_failure(e)
         return 1
+    except (KeyboardInterrupt, UserAbort) as e:
+        option = "--remove-setup" if args.remove_setup else "--setup"
+        print(f"\n[INFO] stopped{f' by {e.signame}' if isinstance(e, Terminated) else ''}. An unfinished installation "
+              "is never used, and one that worked before stays in use.\n"
+              f"       Start it again with: rnaseq-pipeline {option}")
+        return 143 if isinstance(e, Terminated) else 130
     try:
         if args.runtime_env:
             path, changes = environment_manager.env_file(args.runtime_env)
@@ -1183,6 +1535,35 @@ def main(argv=None):
             overall, rows, pending = project_health.check(folder)
             project_health.show(folder, overall, rows, pending)
             return 1 if overall == project_health.FAIL else 0
+        if args.verify_export:
+            bad = export.verify(args.verify_export)
+            for x in bad[:20]:
+                ui.error(x)
+            if not bad:
+                ui.ok(f"every file is as it was exported: {args.verify_export}")
+            return 1 if bad else 0
+        if args.migrate or args.export:
+            if not args.project:
+                raise PipelineError("this option needs --project DIR")
+            p = Project.open(_project_folder(args.project, app.projects_dir))
+            if args.export:
+                return app.export(p, args.export, args.export_kind, args.include or (), yes=args.yes)
+            return app.migrate(p, args.migrate)
+        if args.sensitivity:
+            from . import sensitivity
+            if not args.project:
+                raise PipelineError("--sensitivity needs --project DIR")
+            p = app.open_project(_project_folder(args.project, app.projects_dir))
+            try:
+                sensitivity.run(app.context(p), args.sensitivity)
+            finally:
+                p.unlock()
+            return 0
+        if args.relink:
+            if not args.project:
+                raise PipelineError("--relink needs --project DIR")
+            p = Project.open(_project_folder(args.project, app.projects_dir))
+            return 0 if app.relink(p, *args.relink, yes=args.yes) else 1
         if args.project:
             args.project = str(_project_folder(args.project, app.projects_dir))
             if args.dry_run:
@@ -1191,7 +1572,7 @@ def main(argv=None):
                 app.dry_run(p)
                 return 0
             app.resume_project(Path(args.project))
-            return 0
+            return 1 if app.failed else 0
         if args.dry_run:
             ui.info("DRY-RUN mode: no tool will be executed and no data downloaded")
         return app.main_menu()
@@ -1206,4 +1587,7 @@ def main(argv=None):
         return 130
     except PipelineError as e:
         ui.explain_failure(e)
+        return 1
+    except OSError as e:
+        ui.explain_failure(file_problem(e))
         return 1

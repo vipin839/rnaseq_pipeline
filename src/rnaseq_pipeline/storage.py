@@ -30,15 +30,17 @@ def fastq_bytes(project, samples, trimmed=None):
     return total, largest
 
 
-def estimate(project, stage, samples, ref_pkg=None):
+def estimate(project, stage, samples, ref_pkg=None, download_limit=None):
     """Return estimated new disk usage in GB for a stage."""
     fq, largest = fastq_bytes(project, samples)
     if stage == "data_acquired":
         max_reads = int((project.config().get("download") or {}).get("max_reads") or 0)
+        if download_limit is not None:
+            max_reads = download_limit
         rec_sizes = []
         for s in samples:
             rec = project.samples[s]
-            if rec.get("r1"):
+            if rec.get("r1") and download_limit is None:
                 continue
             size = sum(f[2] or 0 for f in (rec.get("download") or {}).get("files", []))
             n = str((rec.get("metadata") or {}).get("read_count", ""))
@@ -78,16 +80,19 @@ def preflight(path, needed_gb, cfg):
 def cleanup_candidates(project, checkpoints):
     """Intermediate files that may be removed ONLY because a validated downstream output exists."""
     cands = []
-    if checkpoints.exists("alignment_completed") and not checkpoints.verify_files("alignment_completed"):
+    if checkpoints.exists("alignment_completed") and not checkpoints.verify_files("alignment_completed", deep=True):
         for rec in project.samples.values():
             t = rec.get("trimmed")
             if t:
                 for m in ("r1", "r2"):
                     if t.get(m) and project.abs(t[m]).exists():
                         cands.append((project.abs(t[m]), "trimmed FASTQ (BAM validated; raw FASTQ kept)"))
-    if checkpoints.exists("fastq_verified") and not checkpoints.verify_files("fastq_verified"):
+    if checkpoints.exists("fastq_verified") and not checkpoints.verify_files("fastq_verified", deep=True):
         for d in project.path("data", "raw").glob("*/*.sra"):
             cands.append((d, ".sra cache (FASTQ extracted and validated)"))
     for d in project.path("temp").iterdir() if project.path("temp").exists() else []:
         cands.append((d, "temporary working file"))
+    old = project.path("superseded")
+    for d in sorted(old.iterdir()) if old.is_dir() else []:
+        cands.append((d, "earlier results that were replaced"))
     return cands

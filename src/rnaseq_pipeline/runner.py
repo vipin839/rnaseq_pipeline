@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from . import PipelineError, logger, ui
+from .secrets import scrub
 
 DRY_RUN = False
 _tool_env = {"path_prefix": [], "extra": {}}
@@ -98,12 +99,12 @@ def run_pipeline(cmds, *, stage, sample=None, log_file=None, stdout_file=None, c
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         log_fh = open(log_file, "ab")
-        log_fh.write(f"\n### {time.strftime('%Y-%m-%d %H:%M:%S')}  $ {command_str}\n".encode())
+        log_fh.write(f"\n### {time.strftime('%Y-%m-%d %H:%M:%S')}  $ {scrub(command_str)}\n".encode())
         log_fh.flush()
     out_fh = open(stdout_file, "wb") if stdout_file else None
 
     procs = []
-    start = time.time()
+    start = time.monotonic()
     status = "ok"
     stdout_data = ""
     try:
@@ -122,7 +123,7 @@ def run_pipeline(cmds, *, stage, sample=None, log_file=None, stdout_file=None, c
             except FileNotFoundError:
                 raise PipelineError(f"program not found: {c[0]}", stage=stage, sample=sample,
                                     cause="required tool is not installed or not on PATH",
-                                    remedy="use main menu 4 (Manage Dependencies) to install it") from None
+                                    remedy="use main menu 4 (Setup and repair) to install it") from None
             if prev is not None:
                 prev.stdout.close()  # let upstream receive SIGPIPE if downstream exits
             procs.append(p)
@@ -142,7 +143,7 @@ def run_pipeline(cmds, *, stage, sample=None, log_file=None, stdout_file=None, c
         raise PipelineError(f"command timed out after {timeout}s: {command_str}", stage=stage, sample=sample) from None
     finally:
         codes = [p.poll() for p in procs]
-        duration = round(time.time() - start, 2)
+        duration = round(time.monotonic() - start, 2)
         if out_fh:
             out_fh.close()
         if log_fh:
@@ -178,10 +179,10 @@ def _terminate(procs):
                 os.killpg(p.pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
-    deadline = time.time() + 10
+    deadline = time.monotonic() + 10
     for p in procs:
         try:
-            p.wait(timeout=max(0.1, deadline - time.time()))
+            p.wait(timeout=max(0.1, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL)
@@ -226,22 +227,28 @@ def describe_exit(code):
 
 def tool_run(cmd, timeout=60):
     """Like tool_output, but returns (exit code, output); (None, None) if the program cannot be started."""
+    code, out, err = tool_streams(cmd, timeout)
+    return code, None if out is None else out + err
+
+
+def tool_streams(cmd, timeout=60):
+    """(exit code, stdout, stderr) of a quick informational command; (None, None, None) if it cannot be started."""
     try:
         p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              stdin=subprocess.DEVNULL, env=child_env(), start_new_session=True)
     except OSError:
-        return None, None
+        return None, None, None
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _terminate([p])
-        return None, None
+        return None, None, None
     except BaseException:
         # Ctrl-C / SIGTERM: many tools are wrapper scripts (hisat2, fastqc) whose real program is a grandchild,
         # so the whole process group is stopped, as for pipeline commands
         _terminate([p])
         raise
-    return p.returncode, (out + err).decode(errors="replace")
+    return p.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
 def tool_output(cmd, timeout=60):

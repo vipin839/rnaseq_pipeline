@@ -1,5 +1,99 @@
 # Changelog
 
+## 1.2.0 — 2027-01-01
+
+The scientific method, its defaults and its thresholds are unchanged: on the reference data set the
+count matrix is identical to that of 1.1.2, and the same genes are called. What changed is how results are proven,
+kept, installed, shown and shared.
+
+### Before you upgrade
+* **One more question for local reads.** Old: reads without any description of the library were analysed. New: if
+  nothing says that the libraries are bulk RNA-seq, you are asked once per project. Reason: single-cell reads can look
+  like bulk reads. Consequence: scripts that pipe answers into the menus need one more answer; a JSON specification can
+  state `"library_type": "bulk"`, otherwise the run stops with exit code 75 and the question `library.confirm_bulk`.
+* **Some menu numbers changed.** The main menu has eight numbered entries, 4 is *Setup and repair* and 6 is *Results*.
+  In the project menu, 1–10 keep their numbers and 11–16 are new.
+* **Projects of 1.1.2 stay usable.** They open and validate as before; records made by 1.1.2 are reported as weaker
+  evidence (a warning) until the step runs again. `--migrate preview` shows what an update of the project file would
+  add, `apply` keeps a copy and `undo` restores it.
+* **Going back to 1.1.2:** it opens a project that 1.2.0 has continued, but does not understand the stricter records, calls
+  the steps invalid and would repeat them. Copy a project before you upgrade in the middle of a study.
+
+### Results that could be wrong or out of date
+* **Exchanged reads with equal totals reached only half of the analysis.** Old: if the reads of a finished project were
+  replaced by others with the same number and lengths (for example two samples swapped), step 1 noticed it, but the
+  reads were not trimmed and aligned again, and the project finished with results of the old reads. New: every step
+  depends directly on the steps whose files it reads. Consequence: these steps are repeated. **If you ever replaced
+  read files inside a finished project of an earlier version, run it again from the reads.**
+* **The same reads could count as two replicates.** Old: one FASTQ file could be given to two samples (in a JSON
+  specification, or by entering a folder and a file inside it), and a renamed copy was never noticed. New: a file is
+  accepted once, and step 2 stops if the reads of two samples or mates have identical contents. Consequence: a project
+  with such copies stops with the names of the samples. Copies that were compressed again are not recognised.
+* **A result is reused only if its content is proven.** Old: large files were compared by size, time and both ends;
+  FastQC reports, trimmed reads and alignments were recognised by name or read count. New: SHA-256 of the whole input
+  and output, the settings and the program version, per sample. Consequence: swapped, edited or renamed reads are
+  noticed. The first check of a project of 1.1.2 takes longer.
+* **An index belongs to one genome, one annotation and one set of build options.** Old: an existing index was accepted
+  by its sequence names. New: its content must be proven; an index of unknown origin is compared or built again.
+* **Changed groups, samples or comparisons no longer leave old tables behind.** Results that do not describe the
+  project any more are moved to `superseded/`, never deleted.
+* **A program that ends without an error but writes nothing is noticed** even if an earlier result with the same name
+  exists (FastQC).
+* **Correct results are no longer refused.** With seven or more replicates per group DESeq2 replaces outlier counts;
+  the independent check now allows this exactly where DESeq2 does it. The check of the direction of change works
+  within batches.
+* **GFF3 conversion** keeps nested transcripts, names with special characters and exons given only as CDS and UTR, and
+  refuses contradictions. Records that were left out are counted and shown.
+
+* **Every checksum in the project manifest belongs to the file as it is now.** Old: `system_information.txt` was written
+  again for the report, and the manifest kept the checksum of the first version.
+* **A report that is made again has a right list of checksums.** Old: the manifest then listed the earlier checksums of the
+  report and of itself, so three files looked changed to anyone who compared them. New: these files are not in the list;
+  the program checks them with its own record of the step. Consequence: results and validation are unchanged.
+* **The share of counted reads has a clear meaning.** Old: "Assigned %" was the share of alignment records, in which a read
+  that fits several places is found several times; a library with much ribosomal RNA showed 18% where 41% of the read pairs
+  were counted. New: both shares are shown and named, and a low share comes with its main reason, on the screen and in the
+  report. Consequence: counts, limits and warnings are unchanged.
+* **Reads that are only adapter are called what they are.** Old: the quality step described them as "common in RNA-seq for
+  abundant transcripts". New: they are named with their share and the adapter that FastQC recognised. Consequence: the
+  recommendation and its thresholds are unchanged, but the trimming question now shows the right reason.
+* **Reads from an archive are counted against the archive.** Old: a download with fewer reads than NCBI or ENA state was used
+  without a word, unpaired reads were left out without their number, and SRA Lite files (simplified base qualities) were not
+  recognised. New: each is shown with its numbers, on the screen and in the report; the manifest names the archive file and
+  its checksum.
+* **Ctrl+C during `--setup`** ends with an explanation instead of a Python error trace.
+
+### Privacy
+* **The results bundle hides folder names in every spelling and is complete.** The name of the folder that holds the
+  projects, and paths written without the first slash (MultiQC does this), could still show the account name. They are
+  replaced now. The small files that the report links to (gene counting, transcript abundance, logs) are in the bundle too,
+  so no link of a shared report is broken; aligned reads are still left out.
+* Access keys, email addresses and the values of secret-looking settings are removed from logs, reports, error
+  messages and shared bundles in every written form, including parts of web addresses.
+
+### New
+* `--setup`: installs the scientific programs for the current user from fixed package lists with checksums; no conda,
+  R or Java has to be there first. Also `--repair`, `--offline`, `--extras all`, `--remove-setup`, `--dry-run`.
+  `packaging/bootstrap/install.sh` does the same on a computer without Python.
+* Project page in the terminal with the state of every step, the reason, and what a change will repeat, before it runs.
+* Template and reader for a sample table; problems are named by line.
+* Report: one offline file with a searchable gene table, explained plots, the decisions taken and a methods text.
+* `--export` / `--verify-export`: bundles for sharing or archiving with a checksum for every file.
+* `--relink OLD NEW` for reads or references that were moved; `--sensitivity`: the test repeated without each sample.
+* Every run has its own folder in `runs/` with settings, forced steps and outcome; two runs can be compared.
+* Reference catalogue: 19 more plant packages (27 in total). Maize files come from a fixed release.
+
+### Safer work
+* A second session on the same project is refused before it changes anything. A full disk, a read-only folder or a
+  killed run leaves the last good state. A run that is still active has no `headless/status.json`.
+* `extra_args` that contradict a setting of the pipeline are refused.
+
+### Known limits
+* Exchanged R1 and R2 of a whole sample, and foreign sequences under the original read names, cannot be seen in the files at
+  import; see docs/TESTING.md.
+* The optional sensitivity analysis and the catalogue entries are not evidence of biological correctness; see
+  docs/VERIFICATION_MATRIX.md for what was tested and what was not.
+
 ## 1.1.2 — 2026-10-19
 
 Packaging release for PyPI and Bioconda. The program, its command and its results are unchanged.

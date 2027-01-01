@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import PipelineError, net, runner, ui
 from .ena_manager import parse_tsv
+from .evidence import digest
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
@@ -25,7 +26,14 @@ def runinfo(accession):
     return [r for r in rows if r.get("Run")]
 
 
-def download_run(acc, raw_dir, fastq_dir, temp_dir, threads, paired, *, max_reads=0, log_file=None):
+def _records(fastq):
+    with open(fastq, "rb") as f:
+        return sum(block.count(b"\n") for block in iter(lambda: f.read(1 << 20), b"")) // 4
+
+
+def download_run(acc, raw_dir, fastq_dir, temp_dir, threads, paired, *, max_reads=0, log_file=None, record=None):
+    """record: a dictionary that receives what is known about the archive and the reads that are not used."""
+    record = {} if record is None else record
     raw_dir, fastq_dir, temp_dir = Path(raw_dir), Path(fastq_dir), Path(temp_dir)
     finals = ([fastq_dir / f"{acc}_1.fastq.gz", fastq_dir / f"{acc}_2.fastq.gz"] if paired
               else [fastq_dir / f"{acc}.fastq.gz"])
@@ -53,11 +61,24 @@ def download_run(acc, raw_dir, fastq_dir, temp_dir, threads, paired, *, max_read
             if not cand and not runner.DRY_RUN:
                 raise PipelineError(f"prefetch produced no .sra file for {acc}", sample=acc, stage="data")
             sra_file = cand[0] if cand else sra_file
+        if not runner.DRY_RUN:
+            record.update({"file": sra_file.name, "bytes": sra_file.stat().st_size, "sha256": digest(sra_file),
+                           "simplified_quality": "lite" in sra_file.suffix.lower()})
+            if record["simplified_quality"]:
+                ui.warn(f"{acc}: NCBI delivered an SRA Lite file. Its base qualities are simplified, so the quality plots "
+                        "and quality trimming say little; the read sequences are complete")
         runner.run(["vdb-validate", sra_dir], stage="data", sample=acc, log_file=log_file,
                    description=f"{acc}: validating .sra (vdb-validate)")
         runner.run(["fasterq-dump", "--split-3", "--skip-technical", "-e", str(threads), "-t", work,
                     "-O", work, sra_file], stage="data", sample=acc, log_file=log_file,
                    description=f"{acc}: fasterq-dump")
+        mates = {f"{acc}_1.fastq", f"{acc}_2.fastq"}
+        unpaired = work / f"{acc}.fastq"
+        if paired and not runner.DRY_RUN and mates <= {f.name for f in work.glob("*.fastq")}:
+            record["reads_left_out"] = _records(unpaired) if unpaired.exists() else 0
+            if record["reads_left_out"]:
+                ui.warn(f"{acc}: {record['reads_left_out']:,} unpaired read(s) in the archive are not used; only complete "
+                        "pairs are analysed")
         for fq in sorted(work.glob("*.fastq")):
             comp = ["pigz", "-p", str(threads)] if runner.which("pigz") else ["gzip"]
             runner.run([*comp, fq], stage="data", sample=acc, log_file=log_file,

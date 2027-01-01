@@ -1,0 +1,120 @@
+# Which test proves what, for each of the 15 steps. Read by tests/unit/test_verification_matrix.py (every test named here
+# must exist) and by tests/verification_table.py (adds the outcome of a real test run). A test is named
+# file::function or file::function[case]; without [case] all cases of it count.
+# A cell that no test covers says so: {none: reason}.
+cases:
+  success: the step finishes and its result agrees with the known truth or with an independent count
+  invalid_input: unusable input is refused with an explanation
+  missing_or_damaged_result: a result that is missing, cut short or changed is not accepted, although a record exists
+  silent_failure: the program ends without an error but writes nothing
+  process_failure: the program ends with an error
+  clean_resume: opened again, nothing is repeated and nothing changes
+  interruption: stopped while the program runs; the next run gives the same results as an undisturbed one
+  changed_input_or_option: the step, and only what follows from it, is repeated
+  forced_rerun: repeated on request although it is valid; the results stay the same
+  unrelated_work: records of the steps before stay untouched
+common:        # tests that cover the same case for every step
+  missing_or_damaged_result: [integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted]
+  clean_resume: [integration/test_end_to_end.py::test_resume_revalidates_without_rerun, "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"]
+steps:
+  data_acquired:
+    success: [integration/test_end_to_end.py::test_all_stages_checkpointed, failure/test_downloads.py::test_verified_download]
+    invalid_input: [failure/test_downloads.py::test_checksum_mismatch_rejected_and_kept, failure/test_downloads.py::test_empty_download_rejected, unit/test_menus.py, unit/test_safeguards.py]
+    silent_failure: [failure/test_downloads.py::test_size_mismatch_rejected]
+    process_failure: [failure/test_downloads.py::test_unreachable_server_explained, failure/test_downloads.py::test_ena_failure_falls_back_to_sra_without_mixing_mates]
+    interruption: [failure/test_downloads.py::test_resume_from_partial, failure/test_downloads.py::test_stalled_transfer_is_aborted_and_resumed]
+    changed_input_or_option: [unit/test_review.py]
+    forced_rerun: &rerun1 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[data_acquired]"]
+    unrelated_work: *rerun1
+  fastq_verified:
+    success: [integration/test_end_to_end.py::test_all_stages_checkpointed]
+    invalid_input: [integration/test_end_to_end.py::test_corrupted_fastq_stops_pipeline, unit/test_fastq_validator.py]
+    silent_failure: {none: "no external program; the check runs inside this program"}
+    process_failure: {none: "no external program; a failing check is the case 'invalid input'"}
+    interruption: [failure/test_failures.py::test_fastq_validation_pool_stops_on_interrupt, integration/test_headless_contract.py::test_sigterm_ends_with_143_and_the_next_run_continues]
+    changed_input_or_option: [unit/test_review.py]
+    forced_rerun: &rerun2 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[fastq_verified]"]
+    unrelated_work: *rerun2
+  raw_qc_completed:
+    success: [integration/test_end_to_end.py::test_trimming_and_qc]
+    invalid_input: [integration/test_end_to_end.py::test_fastqc_report_must_belong_to_its_file, integration/test_end_to_end.py::test_multiqc_must_include_every_input]
+    <<: &fastqc {silent_failure: &t3 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]", "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"], process_failure: *t3, interruption: *t3, forced_rerun: *t3, unrelated_work: *t3}
+    changed_input_or_option: [unit/test_integrity_contracts.py]
+  quality_assessed:
+    success: [integration/test_end_to_end.py::test_trimming_and_qc, integration/test_end_to_end.py::test_quality_gate_review_shows_evidence_then_returns_to_decision]
+    invalid_input: [integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop]
+    silent_failure: {none: "no external program"}
+    process_failure: {none: "no external program"}
+    interruption: [integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop]
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[trimming decision setting changed-<lambda>-quality_assessed]", "integration/test_end_to_end.py::test_resume_invalidation_matrix[trimming decision edited-<lambda>-quality_assessed]"]
+    forced_rerun: &rerun4 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[quality_assessed]"]
+    unrelated_work: *rerun4
+  trimming_completed:
+    success: [integration/test_end_to_end.py::test_trimming_and_qc]
+    invalid_input: [unit/test_safeguards.py]
+    <<: {silent_failure: &t5 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"], process_failure: *t5, interruption: *t5, forced_rerun: *t5, unrelated_work: *t5}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[fastp min length changed-<lambda>-trimming_completed]"]
+  reference_ready:
+    success: [integration/test_reference_identity.py::test_unchanged_reference_is_not_built_again]
+    invalid_input: [integration/test_reference_identity.py::test_changed_prepared_reference_is_refused, integration/test_reference_identity.py::test_edited_catalogue_genome_is_noticed, unit/test_gff3_to_gtf.py]
+    <<: {silent_failure: &t6 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"], process_failure: *t6, interruption: *t6, forced_rerun: *t6, unrelated_work: *t6}
+    changed_input_or_option: [integration/test_reference_identity.py::test_one_changed_base_gives_a_new_index, integration/test_reference_identity.py::test_changed_annotation_gives_new_splice_sites_and_bed, integration/test_end_to_end.py::test_reference_file_change_invalidates_downstream]
+  alignment_completed:
+    success: [integration/test_end_to_end.py::test_alignment_integrity]
+    invalid_input: [failure/test_failures.py::test_corrupted_bam_detected, integration/test_reference_identity.py::test_damaged_index_is_not_used]
+    <<: {silent_failure: &t7 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]", "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"], process_failure: *t7, forced_rerun: *t7, unrelated_work: *t7}
+    interruption: [integration/test_end_to_end.py::test_killed_during_alignment_then_resumed, integration/test_stage_matrix.py::test_killed_between_sorting_and_indexing, "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]"]
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[hisat2 option changed-<lambda>-alignment_completed]"]
+  bam_qc_completed:
+    success: [integration/test_end_to_end.py::test_alignment_integrity, integration/test_end_to_end.py::test_report_validates_against_result_files]
+    invalid_input: [failure/test_failures.py::test_corrupted_bam_detected]
+    <<: {silent_failure: &t8 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"], process_failure: *t8, interruption: *t8, forced_rerun: *t8, unrelated_work: *t8}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[BAM truncated-<lambda>-alignment_completed]"]
+  strandedness_determined:
+    success: [integration/test_end_to_end.py::test_strandedness_inferred_correctly, integration/test_library_types.py::test_library_type_inferred_and_counted]
+    invalid_input: [integration/test_library_types.py::test_wrong_strandedness_is_caught]
+    <<: {silent_failure: &t9 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"], process_failure: *t9, interruption: *t9, forced_rerun: *t9, unrelated_work: *t9}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness setting changed-<lambda>-strandedness_determined]", "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness decision edited-<lambda>-strandedness_determined]"]
+  stringtie_completed:
+    success: [integration/test_end_to_end.py::test_all_stages_checkpointed]
+    invalid_input: [integration/test_end_to_end.py::test_stringtie_gets_an_annotation_it_can_parse]
+    <<: {silent_failure: &t10 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"], process_failure: *t10, interruption: *t10, forced_rerun: *t10, unrelated_work: *t10}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness setting changed-<lambda>-strandedness_determined]"]
+  featurecounts_completed:
+    success: [integration/test_end_to_end.py::test_count_matrix]
+    invalid_input: [integration/test_library_types.py::test_wrong_strandedness_is_caught]
+    <<: {silent_failure: &t11 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"], process_failure: *t11, interruption: *t11, forced_rerun: *t11, unrelated_work: *t11}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[featureCounts MAPQ changed-<lambda>-featurecounts_completed]"]
+  count_matrix_completed:
+    success: [integration/test_end_to_end.py::test_count_matrix, integration/test_end_to_end.py::test_count_matrix_rebuilds_in_a_moved_project]
+    invalid_input: [unit/test_validation_units.py]
+    silent_failure: {none: "no external program"}
+    process_failure: ["unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"]
+    interruption: ["unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"]
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[count matrix edited-<lambda>-count_matrix_completed]"]
+    forced_rerun: &rerun12 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[count_matrix_completed]"]
+    unrelated_work: *rerun12
+  design_confirmed:
+    success: [integration/test_headless.py::test_every_scientific_decision_was_asked_not_guessed]
+    invalid_input: [failure/test_failures.py::test_r_rejects_bad_design, integration/test_headless.py::test_design_problem_reported_back]
+    silent_failure: {none: "no result is computed; R only checks the design"}
+    process_failure: [integration/test_end_to_end.py::test_r_failure_is_explained]
+    interruption: {none: "a question; ending the program there is covered by the records written only after 'confirm'"}
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[metadata edited after confirmation-<lambda>-design_confirmed]"]
+    forced_rerun: &rerun13 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[design_confirmed]"]
+    unrelated_work: *rerun13
+  deseq2_completed:
+    success: [integration/test_end_to_end.py::test_deseq2_recovers_truth, integration/test_deseq2_evidence.py]
+    invalid_input: [integration/test_end_to_end.py::test_deseq2_output_rederived_independently, integration/test_deseq2_evidence.py::test_edited_results_are_refused]
+    <<: {silent_failure: &t14 ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"], interruption: *t14, forced_rerun: *t14, unrelated_work: *t14}
+    process_failure: ["integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]", integration/test_end_to_end.py::test_r_failure_is_explained]
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[alpha changed-<lambda>-deseq2_completed]", "integration/test_end_to_end.py::test_resume_invalidation_matrix[log2FC threshold changed-<lambda>-deseq2_completed]"]
+  report_generated:
+    success: [integration/test_end_to_end.py::test_report_manifest_logs, integration/test_end_to_end.py::test_report_validates_against_result_files, unit/test_report.py]
+    invalid_input: [integration/test_end_to_end.py::test_report_tampering_detected, integration/test_end_to_end.py::test_report_per_sample_numbers_checked]
+    silent_failure: {none: "no external program"}
+    process_failure: ["unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"]
+    interruption: ["unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"]
+    changed_input_or_option: ["integration/test_end_to_end.py::test_resume_invalidation_matrix[report deleted-<lambda>-report_generated]"]
+    forced_rerun: &rerun15 ["integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[report_generated]"]
+    unrelated_work: *rerun15

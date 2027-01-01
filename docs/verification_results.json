@@ -1,0 +1,1832 @@
+{
+ "environment": "WSL2 (kernel 6.6.87.2), Ubuntu 24.04, Python 3.12.3, 12 cores, 15 GB memory, 2026-12-31",
+ "tests_run": {
+  "PASS": 714,
+  "FAIL": 0,
+  "BLOCKED": 0
+ },
+ "cells": [
+  {
+   "id": "01-success",
+   "step": "data_acquired",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_all_stages_checkpointed",
+    "failure/test_downloads.py::test_verified_download"
+   ],
+   "test_cases": 2,
+   "seconds": 169.8
+  },
+  {
+   "id": "01-invalid_input",
+   "step": "data_acquired",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "failure/test_downloads.py::test_checksum_mismatch_rejected_and_kept",
+    "failure/test_downloads.py::test_empty_download_rejected",
+    "unit/test_menus.py",
+    "unit/test_safeguards.py"
+   ],
+   "test_cases": 83,
+   "seconds": 6.2
+  },
+  {
+   "id": "01-missing_or_damaged_result",
+   "step": "data_acquired",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "01-silent_failure",
+   "step": "data_acquired",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "failure/test_downloads.py::test_size_mismatch_rejected"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "01-process_failure",
+   "step": "data_acquired",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "failure/test_downloads.py::test_unreachable_server_explained",
+    "failure/test_downloads.py::test_ena_failure_falls_back_to_sra_without_mixing_mates"
+   ],
+   "test_cases": 2,
+   "seconds": 0.1
+  },
+  {
+   "id": "01-clean_resume",
+   "step": "data_acquired",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "01-interruption",
+   "step": "data_acquired",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "failure/test_downloads.py::test_resume_from_partial",
+    "failure/test_downloads.py::test_stalled_transfer_is_aborted_and_resumed"
+   ],
+   "test_cases": 2,
+   "seconds": 13.0
+  },
+  {
+   "id": "01-changed_input_or_option",
+   "step": "data_acquired",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "unit/test_review.py"
+   ],
+   "test_cases": 35,
+   "seconds": 2.0
+  },
+  {
+   "id": "01-forced_rerun",
+   "step": "data_acquired",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[data_acquired]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.7
+  },
+  {
+   "id": "01-unrelated_work",
+   "step": "data_acquired",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[data_acquired]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.7
+  },
+  {
+   "id": "02-success",
+   "step": "fastq_verified",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_all_stages_checkpointed"
+   ],
+   "test_cases": 1,
+   "seconds": 169.8
+  },
+  {
+   "id": "02-invalid_input",
+   "step": "fastq_verified",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_corrupted_fastq_stops_pipeline",
+    "unit/test_fastq_validator.py"
+   ],
+   "test_cases": 15,
+   "seconds": 3.4
+  },
+  {
+   "id": "02-missing_or_damaged_result",
+   "step": "fastq_verified",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "02-silent_failure",
+   "step": "fastq_verified",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program; the check runs inside this program"
+  },
+  {
+   "id": "02-process_failure",
+   "step": "fastq_verified",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program; a failing check is the case 'invalid input'"
+  },
+  {
+   "id": "02-clean_resume",
+   "step": "fastq_verified",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "02-interruption",
+   "step": "fastq_verified",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "failure/test_failures.py::test_fastq_validation_pool_stops_on_interrupt",
+    "integration/test_headless_contract.py::test_sigterm_ends_with_143_and_the_next_run_continues"
+   ],
+   "test_cases": 2,
+   "seconds": 28.7
+  },
+  {
+   "id": "02-changed_input_or_option",
+   "step": "fastq_verified",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "unit/test_review.py"
+   ],
+   "test_cases": 35,
+   "seconds": 2.0
+  },
+  {
+   "id": "02-forced_rerun",
+   "step": "fastq_verified",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[fastq_verified]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.5
+  },
+  {
+   "id": "02-unrelated_work",
+   "step": "fastq_verified",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[fastq_verified]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.5
+  },
+  {
+   "id": "03-success",
+   "step": "raw_qc_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_trimming_and_qc"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "03-invalid_input",
+   "step": "raw_qc_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_fastqc_report_must_belong_to_its_file",
+    "integration/test_end_to_end.py::test_multiqc_must_include_every_input"
+   ],
+   "test_cases": 2,
+   "seconds": 5.6
+  },
+  {
+   "id": "03-missing_or_damaged_result",
+   "step": "raw_qc_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "03-silent_failure",
+   "step": "raw_qc_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
+   ],
+   "test_cases": 2,
+   "seconds": 138.5
+  },
+  {
+   "id": "03-process_failure",
+   "step": "raw_qc_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
+   ],
+   "test_cases": 2,
+   "seconds": 138.5
+  },
+  {
+   "id": "03-clean_resume",
+   "step": "raw_qc_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "03-interruption",
+   "step": "raw_qc_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
+   ],
+   "test_cases": 2,
+   "seconds": 138.5
+  },
+  {
+   "id": "03-changed_input_or_option",
+   "step": "raw_qc_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "unit/test_integrity_contracts.py"
+   ],
+   "test_cases": 16,
+   "seconds": 0.1
+  },
+  {
+   "id": "03-forced_rerun",
+   "step": "raw_qc_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
+   ],
+   "test_cases": 2,
+   "seconds": 138.5
+  },
+  {
+   "id": "03-unrelated_work",
+   "step": "raw_qc_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastqc]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
+   ],
+   "test_cases": 2,
+   "seconds": 138.5
+  },
+  {
+   "id": "04-success",
+   "step": "quality_assessed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_trimming_and_qc",
+    "integration/test_end_to_end.py::test_quality_gate_review_shows_evidence_then_returns_to_decision"
+   ],
+   "test_cases": 2,
+   "seconds": 0.2
+  },
+  {
+   "id": "04-invalid_input",
+   "step": "quality_assessed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop"
+   ],
+   "test_cases": 1,
+   "seconds": 26.1
+  },
+  {
+   "id": "04-missing_or_damaged_result",
+   "step": "quality_assessed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "04-silent_failure",
+   "step": "quality_assessed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program"
+  },
+  {
+   "id": "04-process_failure",
+   "step": "quality_assessed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program"
+  },
+  {
+   "id": "04-clean_resume",
+   "step": "quality_assessed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "04-interruption",
+   "step": "quality_assessed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop"
+   ],
+   "test_cases": 1,
+   "seconds": 26.1
+  },
+  {
+   "id": "04-changed_input_or_option",
+   "step": "quality_assessed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[trimming decision setting changed-<lambda>-quality_assessed]",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[trimming decision edited-<lambda>-quality_assessed]"
+   ],
+   "test_cases": 2,
+   "seconds": 0.4
+  },
+  {
+   "id": "04-forced_rerun",
+   "step": "quality_assessed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[quality_assessed]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.3
+  },
+  {
+   "id": "04-unrelated_work",
+   "step": "quality_assessed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[quality_assessed]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.3
+  },
+  {
+   "id": "05-success",
+   "step": "trimming_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_trimming_and_qc"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "05-invalid_input",
+   "step": "trimming_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "unit/test_safeguards.py"
+   ],
+   "test_cases": 46,
+   "seconds": 0.6
+  },
+  {
+   "id": "05-missing_or_damaged_result",
+   "step": "trimming_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "05-silent_failure",
+   "step": "trimming_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
+   ],
+   "test_cases": 1,
+   "seconds": 69.4
+  },
+  {
+   "id": "05-process_failure",
+   "step": "trimming_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
+   ],
+   "test_cases": 1,
+   "seconds": 69.4
+  },
+  {
+   "id": "05-clean_resume",
+   "step": "trimming_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "05-interruption",
+   "step": "trimming_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
+   ],
+   "test_cases": 1,
+   "seconds": 69.4
+  },
+  {
+   "id": "05-changed_input_or_option",
+   "step": "trimming_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[fastp min length changed-<lambda>-trimming_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "05-forced_rerun",
+   "step": "trimming_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
+   ],
+   "test_cases": 1,
+   "seconds": 69.4
+  },
+  {
+   "id": "05-unrelated_work",
+   "step": "trimming_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
+   ],
+   "test_cases": 1,
+   "seconds": 69.4
+  },
+  {
+   "id": "06-success",
+   "step": "reference_ready",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_reference_identity.py::test_unchanged_reference_is_not_built_again"
+   ],
+   "test_cases": 1,
+   "seconds": 0.5
+  },
+  {
+   "id": "06-invalid_input",
+   "step": "reference_ready",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_reference_identity.py::test_changed_prepared_reference_is_refused",
+    "integration/test_reference_identity.py::test_edited_catalogue_genome_is_noticed",
+    "unit/test_gff3_to_gtf.py"
+   ],
+   "test_cases": 44,
+   "seconds": 2.4
+  },
+  {
+   "id": "06-missing_or_damaged_result",
+   "step": "reference_ready",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "06-silent_failure",
+   "step": "reference_ready",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
+   ],
+   "test_cases": 1,
+   "seconds": 49.5
+  },
+  {
+   "id": "06-process_failure",
+   "step": "reference_ready",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
+   ],
+   "test_cases": 1,
+   "seconds": 49.5
+  },
+  {
+   "id": "06-clean_resume",
+   "step": "reference_ready",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "06-interruption",
+   "step": "reference_ready",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
+   ],
+   "test_cases": 1,
+   "seconds": 49.5
+  },
+  {
+   "id": "06-changed_input_or_option",
+   "step": "reference_ready",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_reference_identity.py::test_one_changed_base_gives_a_new_index",
+    "integration/test_reference_identity.py::test_changed_annotation_gives_new_splice_sites_and_bed",
+    "integration/test_end_to_end.py::test_reference_file_change_invalidates_downstream"
+   ],
+   "test_cases": 3,
+   "seconds": 2.6
+  },
+  {
+   "id": "06-forced_rerun",
+   "step": "reference_ready",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
+   ],
+   "test_cases": 1,
+   "seconds": 49.5
+  },
+  {
+   "id": "06-unrelated_work",
+   "step": "reference_ready",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
+   ],
+   "test_cases": 1,
+   "seconds": 49.5
+  },
+  {
+   "id": "07-success",
+   "step": "alignment_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_alignment_integrity"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "07-invalid_input",
+   "step": "alignment_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "failure/test_failures.py::test_corrupted_bam_detected",
+    "integration/test_reference_identity.py::test_damaged_index_is_not_used"
+   ],
+   "test_cases": 2,
+   "seconds": 0.7
+  },
+  {
+   "id": "07-missing_or_damaged_result",
+   "step": "alignment_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "07-silent_failure",
+   "step": "alignment_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
+   ],
+   "test_cases": 2,
+   "seconds": 120.7
+  },
+  {
+   "id": "07-process_failure",
+   "step": "alignment_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
+   ],
+   "test_cases": 2,
+   "seconds": 120.7
+  },
+  {
+   "id": "07-clean_resume",
+   "step": "alignment_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "07-interruption",
+   "step": "alignment_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_killed_during_alignment_then_resumed",
+    "integration/test_stage_matrix.py::test_killed_between_sorting_and_indexing",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]"
+   ],
+   "test_cases": 3,
+   "seconds": 138.0
+  },
+  {
+   "id": "07-changed_input_or_option",
+   "step": "alignment_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[hisat2 option changed-<lambda>-alignment_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "07-forced_rerun",
+   "step": "alignment_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
+   ],
+   "test_cases": 2,
+   "seconds": 120.7
+  },
+  {
+   "id": "07-unrelated_work",
+   "step": "alignment_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]",
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
+   ],
+   "test_cases": 2,
+   "seconds": 120.7
+  },
+  {
+   "id": "08-success",
+   "step": "bam_qc_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_alignment_integrity",
+    "integration/test_end_to_end.py::test_report_validates_against_result_files"
+   ],
+   "test_cases": 2,
+   "seconds": 0.0
+  },
+  {
+   "id": "08-invalid_input",
+   "step": "bam_qc_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "failure/test_failures.py::test_corrupted_bam_detected"
+   ],
+   "test_cases": 1,
+   "seconds": 0.1
+  },
+  {
+   "id": "08-missing_or_damaged_result",
+   "step": "bam_qc_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "08-silent_failure",
+   "step": "bam_qc_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
+   ],
+   "test_cases": 1,
+   "seconds": 37.1
+  },
+  {
+   "id": "08-process_failure",
+   "step": "bam_qc_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
+   ],
+   "test_cases": 1,
+   "seconds": 37.1
+  },
+  {
+   "id": "08-clean_resume",
+   "step": "bam_qc_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "08-interruption",
+   "step": "bam_qc_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
+   ],
+   "test_cases": 1,
+   "seconds": 37.1
+  },
+  {
+   "id": "08-changed_input_or_option",
+   "step": "bam_qc_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[BAM truncated-<lambda>-alignment_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "08-forced_rerun",
+   "step": "bam_qc_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
+   ],
+   "test_cases": 1,
+   "seconds": 37.1
+  },
+  {
+   "id": "08-unrelated_work",
+   "step": "bam_qc_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
+   ],
+   "test_cases": 1,
+   "seconds": 37.1
+  },
+  {
+   "id": "09-success",
+   "step": "strandedness_determined",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_strandedness_inferred_correctly",
+    "integration/test_library_types.py::test_library_type_inferred_and_counted"
+   ],
+   "test_cases": 4,
+   "seconds": 130.1
+  },
+  {
+   "id": "09-invalid_input",
+   "step": "strandedness_determined",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_library_types.py::test_wrong_strandedness_is_caught"
+   ],
+   "test_cases": 1,
+   "seconds": 44.7
+  },
+  {
+   "id": "09-missing_or_damaged_result",
+   "step": "strandedness_determined",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "09-silent_failure",
+   "step": "strandedness_determined",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
+   ],
+   "test_cases": 1,
+   "seconds": 9.9
+  },
+  {
+   "id": "09-process_failure",
+   "step": "strandedness_determined",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
+   ],
+   "test_cases": 1,
+   "seconds": 9.9
+  },
+  {
+   "id": "09-clean_resume",
+   "step": "strandedness_determined",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "09-interruption",
+   "step": "strandedness_determined",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
+   ],
+   "test_cases": 1,
+   "seconds": 9.9
+  },
+  {
+   "id": "09-changed_input_or_option",
+   "step": "strandedness_determined",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness setting changed-<lambda>-strandedness_determined]",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness decision edited-<lambda>-strandedness_determined]"
+   ],
+   "test_cases": 2,
+   "seconds": 0.6
+  },
+  {
+   "id": "09-forced_rerun",
+   "step": "strandedness_determined",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
+   ],
+   "test_cases": 1,
+   "seconds": 9.9
+  },
+  {
+   "id": "09-unrelated_work",
+   "step": "strandedness_determined",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
+   ],
+   "test_cases": 1,
+   "seconds": 9.9
+  },
+  {
+   "id": "10-success",
+   "step": "stringtie_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_all_stages_checkpointed"
+   ],
+   "test_cases": 1,
+   "seconds": 169.8
+  },
+  {
+   "id": "10-invalid_input",
+   "step": "stringtie_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_stringtie_gets_an_annotation_it_can_parse"
+   ],
+   "test_cases": 2,
+   "seconds": 0.3
+  },
+  {
+   "id": "10-missing_or_damaged_result",
+   "step": "stringtie_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "10-silent_failure",
+   "step": "stringtie_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
+   ],
+   "test_cases": 1,
+   "seconds": 15.5
+  },
+  {
+   "id": "10-process_failure",
+   "step": "stringtie_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
+   ],
+   "test_cases": 1,
+   "seconds": 15.5
+  },
+  {
+   "id": "10-clean_resume",
+   "step": "stringtie_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "10-interruption",
+   "step": "stringtie_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
+   ],
+   "test_cases": 1,
+   "seconds": 15.5
+  },
+  {
+   "id": "10-changed_input_or_option",
+   "step": "stringtie_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness setting changed-<lambda>-strandedness_determined]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "10-forced_rerun",
+   "step": "stringtie_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
+   ],
+   "test_cases": 1,
+   "seconds": 15.5
+  },
+  {
+   "id": "10-unrelated_work",
+   "step": "stringtie_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
+   ],
+   "test_cases": 1,
+   "seconds": 15.5
+  },
+  {
+   "id": "11-success",
+   "step": "featurecounts_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_count_matrix"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "11-invalid_input",
+   "step": "featurecounts_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_library_types.py::test_wrong_strandedness_is_caught"
+   ],
+   "test_cases": 1,
+   "seconds": 44.7
+  },
+  {
+   "id": "11-missing_or_damaged_result",
+   "step": "featurecounts_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "11-silent_failure",
+   "step": "featurecounts_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
+   ],
+   "test_cases": 1,
+   "seconds": 26.3
+  },
+  {
+   "id": "11-process_failure",
+   "step": "featurecounts_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
+   ],
+   "test_cases": 1,
+   "seconds": 26.3
+  },
+  {
+   "id": "11-clean_resume",
+   "step": "featurecounts_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "11-interruption",
+   "step": "featurecounts_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
+   ],
+   "test_cases": 1,
+   "seconds": 26.3
+  },
+  {
+   "id": "11-changed_input_or_option",
+   "step": "featurecounts_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[featureCounts MAPQ changed-<lambda>-featurecounts_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "11-forced_rerun",
+   "step": "featurecounts_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
+   ],
+   "test_cases": 1,
+   "seconds": 26.3
+  },
+  {
+   "id": "11-unrelated_work",
+   "step": "featurecounts_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
+   ],
+   "test_cases": 1,
+   "seconds": 26.3
+  },
+  {
+   "id": "12-success",
+   "step": "count_matrix_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_count_matrix",
+    "integration/test_end_to_end.py::test_count_matrix_rebuilds_in_a_moved_project"
+   ],
+   "test_cases": 2,
+   "seconds": 0.3
+  },
+  {
+   "id": "12-invalid_input",
+   "step": "count_matrix_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "unit/test_validation_units.py"
+   ],
+   "test_cases": 118,
+   "seconds": 0.9
+  },
+  {
+   "id": "12-missing_or_damaged_result",
+   "step": "count_matrix_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "12-silent_failure",
+   "step": "count_matrix_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program"
+  },
+  {
+   "id": "12-process_failure",
+   "step": "count_matrix_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "12-clean_resume",
+   "step": "count_matrix_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "12-interruption",
+   "step": "count_matrix_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "12-changed_input_or_option",
+   "step": "count_matrix_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[count matrix edited-<lambda>-count_matrix_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "12-forced_rerun",
+   "step": "count_matrix_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[count_matrix_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.4
+  },
+  {
+   "id": "12-unrelated_work",
+   "step": "count_matrix_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[count_matrix_completed]"
+   ],
+   "test_cases": 1,
+   "seconds": 2.4
+  },
+  {
+   "id": "13-success",
+   "step": "design_confirmed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_headless.py::test_every_scientific_decision_was_asked_not_guessed"
+   ],
+   "test_cases": 1,
+   "seconds": 0.0
+  },
+  {
+   "id": "13-invalid_input",
+   "step": "design_confirmed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "failure/test_failures.py::test_r_rejects_bad_design",
+    "integration/test_headless.py::test_design_problem_reported_back"
+   ],
+   "test_cases": 5,
+   "seconds": 5.6
+  },
+  {
+   "id": "13-missing_or_damaged_result",
+   "step": "design_confirmed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "13-silent_failure",
+   "step": "design_confirmed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "NOT APPLICABLE",
+   "reason": "no result is computed; R only checks the design"
+  },
+  {
+   "id": "13-process_failure",
+   "step": "design_confirmed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_r_failure_is_explained"
+   ],
+   "test_cases": 2,
+   "seconds": 1.0
+  },
+  {
+   "id": "13-clean_resume",
+   "step": "design_confirmed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "13-interruption",
+   "step": "design_confirmed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "NOT APPLICABLE",
+   "reason": "a question; ending the program there is covered by the records written only after 'confirm'"
+  },
+  {
+   "id": "13-changed_input_or_option",
+   "step": "design_confirmed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[metadata edited after confirmation-<lambda>-design_confirmed]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "13-forced_rerun",
+   "step": "design_confirmed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[design_confirmed]"
+   ],
+   "test_cases": 1,
+   "seconds": 28.0
+  },
+  {
+   "id": "13-unrelated_work",
+   "step": "design_confirmed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[design_confirmed]"
+   ],
+   "test_cases": 1,
+   "seconds": 28.0
+  },
+  {
+   "id": "14-success",
+   "step": "deseq2_completed",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_deseq2_recovers_truth",
+    "integration/test_deseq2_evidence.py"
+   ],
+   "test_cases": 12,
+   "seconds": 198.4
+  },
+  {
+   "id": "14-invalid_input",
+   "step": "deseq2_completed",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_deseq2_output_rederived_independently",
+    "integration/test_deseq2_evidence.py::test_edited_results_are_refused"
+   ],
+   "test_cases": 6,
+   "seconds": 16.7
+  },
+  {
+   "id": "14-missing_or_damaged_result",
+   "step": "deseq2_completed",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "14-silent_failure",
+   "step": "deseq2_completed",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
+   ],
+   "test_cases": 1,
+   "seconds": 22.7
+  },
+  {
+   "id": "14-process_failure",
+   "step": "deseq2_completed",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]",
+    "integration/test_end_to_end.py::test_r_failure_is_explained"
+   ],
+   "test_cases": 3,
+   "seconds": 23.7
+  },
+  {
+   "id": "14-clean_resume",
+   "step": "deseq2_completed",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "14-interruption",
+   "step": "deseq2_completed",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
+   ],
+   "test_cases": 1,
+   "seconds": 22.7
+  },
+  {
+   "id": "14-changed_input_or_option",
+   "step": "deseq2_completed",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[alpha changed-<lambda>-deseq2_completed]",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[log2FC threshold changed-<lambda>-deseq2_completed]"
+   ],
+   "test_cases": 2,
+   "seconds": 169.3
+  },
+  {
+   "id": "14-forced_rerun",
+   "step": "deseq2_completed",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
+   ],
+   "test_cases": 1,
+   "seconds": 22.7
+  },
+  {
+   "id": "14-unrelated_work",
+   "step": "deseq2_completed",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
+   ],
+   "test_cases": 1,
+   "seconds": 22.7
+  },
+  {
+   "id": "15-success",
+   "step": "report_generated",
+   "case": "success",
+   "expected": "the step finishes and its result agrees with the known truth or with an independent count",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_report_manifest_logs",
+    "integration/test_end_to_end.py::test_report_validates_against_result_files",
+    "unit/test_report.py"
+   ],
+   "test_cases": 17,
+   "seconds": 1.8
+  },
+  {
+   "id": "15-invalid_input",
+   "step": "report_generated",
+   "case": "invalid_input",
+   "expected": "unusable input is refused with an explanation",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_report_tampering_detected",
+    "integration/test_end_to_end.py::test_report_per_sample_numbers_checked"
+   ],
+   "test_cases": 12,
+   "seconds": 2.1
+  },
+  {
+   "id": "15-missing_or_damaged_result",
+   "step": "report_generated",
+   "case": "missing_or_damaged_result",
+   "expected": "a result that is missing, cut short or changed is not accepted, although a record exists",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
+   ],
+   "test_cases": 15,
+   "seconds": 862.9
+  },
+  {
+   "id": "15-silent_failure",
+   "step": "report_generated",
+   "case": "silent_failure",
+   "expected": "the program ends without an error but writes nothing",
+   "result": "NOT APPLICABLE",
+   "reason": "no external program"
+  },
+  {
+   "id": "15-process_failure",
+   "step": "report_generated",
+   "case": "process_failure",
+   "expected": "the program ends with an error",
+   "result": "PASS",
+   "tests": [
+    "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "15-clean_resume",
+   "step": "report_generated",
+   "case": "clean_resume",
+   "expected": "opened again, nothing is repeated and nothing changes",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_revalidates_without_rerun",
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
+   ],
+   "test_cases": 2,
+   "seconds": 1.1
+  },
+  {
+   "id": "15-interruption",
+   "step": "report_generated",
+   "case": "interruption",
+   "expected": "stopped while the program runs; the next run gives the same results as an undisturbed one",
+   "result": "PASS",
+   "tests": [
+    "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "15-changed_input_or_option",
+   "step": "report_generated",
+   "case": "changed_input_or_option",
+   "expected": "the step, and only what follows from it, is repeated",
+   "result": "PASS",
+   "tests": [
+    "integration/test_end_to_end.py::test_resume_invalidation_matrix[report deleted-<lambda>-report_generated]"
+   ],
+   "test_cases": 1,
+   "seconds": 0.3
+  },
+  {
+   "id": "15-forced_rerun",
+   "step": "report_generated",
+   "case": "forced_rerun",
+   "expected": "repeated on request although it is valid; the results stay the same",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[report_generated]"
+   ],
+   "test_cases": 1,
+   "seconds": 14.9
+  },
+  {
+   "id": "15-unrelated_work",
+   "step": "report_generated",
+   "case": "unrelated_work",
+   "expected": "records of the steps before stay untouched",
+   "result": "PASS",
+   "tests": [
+    "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[report_generated]"
+   ],
+   "test_cases": 1,
+   "seconds": 14.9
+  }
+ ]
+}

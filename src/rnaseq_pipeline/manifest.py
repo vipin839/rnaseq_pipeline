@@ -6,12 +6,12 @@ from datetime import datetime
 
 from . import __version__, dependency_manager, headless, ui
 from .checkpoint import fingerprint
-from .secrets import redacted
+from .secrets import redacted, scrub_data
 from . import config as C
 
 
 # written only when the tools run from conda environments (tool versions are always in "tool_versions")
-CONDA_EXPORT_FILES = ("environment.yml", "package_versions.txt")
+CONDA_EXPORT_FILES = ("environment.yml", "environment.tools.yml", "environment.r.yml", "package_versions.txt")
 REQUIRED = ("tool_versions", "r_version", "input_files", "reference_checksums", "parameters", "design", "commands")
 
 
@@ -38,21 +38,28 @@ def write(ctx):
     vers = dependency_manager.write_versions(p.path("logs", "software_versions.tsv"), tools, r_info, r_pkgs)
     env_files = ctx.envs.export(out, ctx.sysinfo)
     exe = ctx.envs.conda_bin()
-    envs_found = [k for k in ("tools", "r") if ctx.envs.prefix(k)]
+    envs_found = ctx.envs.export_prefixes()
     conda_export = {
         "exportable": bool(exe and envs_found),
         "files": [f.name for f in env_files if f.name in CONDA_EXPORT_FILES],
+        "environments": {name: str(prefix) for prefix, name in envs_found.items()},
+        "problems": ctx.envs.export_problems,
         "reason": None if exe and envs_found else
         ("no conda/mamba executable found" if not exe else "the tools were not run from a conda environment"),
     }
     checksums = {}
     for stage in ctx.cp.dir.glob("*.json"):
-        if ".invalid." in stage.name:
+        # this file and the report are being written now: a record of an earlier report does not describe them
+        if ".invalid." in stage.name or stage.stem == "report_generated":
             continue
         data = ctx.cp.read(stage.stem) or {}
         for o in data.get("outputs", []):
             if "sha256" in o:
                 checksums[o["path"]] = o["sha256"]
+    # projects made before 1.2.0 recorded this file at their creation; the export above has just written it again
+    rewritten = p.path("pipeline_manifest", "system_information.txt")
+    if checksums.pop("pipeline_manifest/system_information.txt", None) and rewritten.exists():
+        checksums["pipeline_manifest/system_information.txt"] = fingerprint(rewritten)["sha256"]
     s = p.state
     first = next(iter(p.samples.values()), {})
     inputs = {}
@@ -79,6 +86,7 @@ def write(ctx):
         "r_version": r_info.get("version"),
         "tool_versions": {t["key"]: t["version"] for t in tools},
         "conda_export": conda_export,
+        "installation_conflicts": dependency_manager.conflicts(r_info),
         "tool_paths": {t["key"]: t["path"] for t in tools},
         "r_packages": {x["package"]: x["version"] for x in r_pkgs},
         "reference": s.get("reference", {}) and {k: v for k, v in s["reference"].items() if k != "package"},
@@ -91,6 +99,7 @@ def write(ctx):
         "samples": {sid: {"status": r.get("status"), "fail_reason": r.get("fail_reason"), "source": r.get("source"),
                           "accession": r.get("accession"), "bio_unit": r.get("bio_unit"), "reads": r.get("reads"),
                           "read_length": r.get("read_length"), "pilot_max_reads": r.get("pilot_max_reads"),
+                          "archive": r.get("archive"), "archive_difference": r.get("archive_difference"),
                           "original_files": r.get("original"), "trimmed": bool(r.get("trimmed"))}
                     for sid, r in p.samples.items()},
         "read_type": s.get("read_type"), "read_length": first.get("read_length"),
@@ -109,6 +118,7 @@ def write(ctx):
     }
     if any(r.get("pilot_max_reads") for r in p.samples.values()):
         manifest["WARNING"] = "PILOT MODE: only a subset of reads was downloaded; results are for testing only"
+    manifest = scrub_data(manifest)
     j = out / "manifest.json"
     j.write_text(json.dumps(manifest, indent=2, default=str))
     y = out / "manifest.yaml"

@@ -56,3 +56,20 @@ def test_bioconda_recipe_requires_what_the_environment_files_install():
             have[name] = ver.replace(" ", "")
     mismatch = {n: (v, have.get(n)) for n, v in want.items() if have.get(n) != v}
     assert not mismatch, f"environment file spec vs recipe: {mismatch}"
+
+
+def test_documents_name_only_existing_files_and_options():
+    options = set(re.findall(r'"(--[a-z-]+)"', (ROOT / "src" / "rnaseq_pipeline" / "cli.py").read_text(encoding="utf-8")))
+    wrong = []
+    for f in [ROOT / "README.md", ROOT / "CHANGELOG.md", *(ROOT / "docs").glob("*.md")]:
+        text = f.read_text(encoding="utf-8")
+        wrong += [(f.name, x) for x in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", text)
+                  if not x.startswith(("http", "mailto")) and not (f.parent / x).exists()]
+        for command in re.findall(r"(?m)(?:^|`)rnaseq-pipeline (--[^`#\n]*)", text):
+            wrong += [(f.name, x) for x in re.findall(r"--[a-z-]+", command) if x not in options | {"--help", "--version"}]
+    assert not wrong
+
+
+def test_citation_file_matches():
+    text = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert f"\nversion: {__version__}\n" in text and "doi" not in text.lower()     # none exists yet

@@ -535,14 +535,14 @@ packages:
     source: gramene
     assembly: Zm-Mo17-REFERENCE-YAN-1.0
     variety: "Mo17"
-    annotation_release: Gramene maize (current release)
+    annotation_release: Gramene maize release 5
     chromosome_style: plain
     genome:
-      url: https://ftp.gramene.org/maize/release-current/fasta/zea_maysmo17/dna/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.dna.toplevel.fa.gz
+      url: https://ftp.gramene.org/maize/release-5/fasta/zea_maysmo17/dna/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.dna.toplevel.fa.gz
       approx_size_gb: 0.615
     annotation:
-      url: https://ftp.gramene.org/maize/release-current/gff3/zea_maysmo17/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.gff3.gz
-      approx_size_gb: 0.03
+      url: https://ftp.gramene.org/maize/release-5/gff3/zea_maysmo17/Zea_maysmo17.Zm-Mo17-REFERENCE-YAN-1.0.gff3.gz
+      approx_size_gb: 0.012
       format: gff3
     checksum: {type: none}
     index_approx_size_gb: 3.27
@@ -553,14 +553,14 @@ packages:
     source: gramene
     assembly: Zm-W22-REFERENCE-NRGENE-2.0
     variety: "W22"
-    annotation_release: Gramene maize (current release)
+    annotation_release: Gramene maize release 5
     chromosome_style: plain
     genome:
-      url: https://ftp.gramene.org/maize/release-current/fasta/zea_maysw22/dna/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.dna.toplevel.fa.gz
+      url: https://ftp.gramene.org/maize/release-5/fasta/zea_maysw22/dna/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.dna.toplevel.fa.gz
       approx_size_gb: 0.64
     annotation:
-      url: https://ftp.gramene.org/maize/release-current/gff3/zea_maysw22/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.gff3.gz
-      approx_size_gb: 0.03
+      url: https://ftp.gramene.org/maize/release-5/gff3/zea_maysw22/Zea_maysw22.Zm-W22-REFERENCE-NRGENE-2.0.gff3.gz
+      approx_size_gb: 0.007
       format: gff3
     checksum: {type: none}
     index_approx_size_gb: 3.21

@@ -1,5 +1,5 @@
 {% set name = "bulk-rnaseq-pipeline" %}
-{% set version = "1.1.2" %}
+{% set version = "1.2.0" %}
 
 package:
   name: {{ name }}
@@ -8,7 +8,7 @@ package:
 source:
   url: https://github.com/vipin839/rnaseq_pipeline/archive/refs/tags/v{{ version }}.tar.gz
   # Filled by `packaging/bioconda/update_sha256.sh` after the v{{ version }} tag exists (see docs/RELEASE.md).
-  sha256: 5f6e2fe165d49ab31b4d5c4b25f59c7abcfc6849876ae12d8ba2dc41605758bc
+  sha256: none-yet-run-update_sha256.sh-after-the-tag-exists
 
 build:
   number: 0
@@ -39,6 +39,7 @@ requirements:
     - sra-tools >=3.0
     - rseqc >=5.0
     - pigz
+    - gzip
     - curl
     - r-base >=4.3
     - bioconductor-deseq2
@@ -46,6 +47,7 @@ requirements:
     - bioconductor-enhancedvolcano
     - r-ggplot2
     - r-ggrepel
+    - r-scales
     - r-pheatmap
     - r-rcolorbrewer
     - r-data.table

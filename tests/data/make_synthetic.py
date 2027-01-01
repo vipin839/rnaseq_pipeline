@@ -25,8 +25,9 @@ def rc(s):
 
 
 def make(out, pairs_per_sample=150000, read_len=75, n_genes=60, seed=7, strand="reverse", paired=True,
-         adapters=True):
+         adapters=True, effects=True):
     """strand: 'reverse' (dUTP-like: read 1 antisense), 'forward' (read 1 sense) or 'unstranded' (random).
+    effects=False: no gene differs between the groups (to count false calls).
     paired=False writes single-end files <sample>.fastq.gz containing read 1 only."""
     assert strand in ("reverse", "forward", "unstranded")
     rng = random.Random(seed)
@@ -73,7 +74,7 @@ def make(out, pairs_per_sample=150000, read_len=75, n_genes=60, seed=7, strand="
     base = {ge["id"]: math.exp(rng.gauss(3.0, 1.2)) for ge in genes}
     lfc = {}
     for i, ge in enumerate(genes):
-        lfc[ge["id"]] = 2.0 if i < 8 else (-2.0 if i < 16 else 0.0)
+        lfc[ge["id"]] = 0.0 if not effects else 2.0 if i < 8 else (-2.0 if i < 16 else 0.0)
     with open(out / "truth.tsv", "w") as f:
         f.write("gene_id\ttrue_log2fc\tdirection\n")
         for ge in genes:

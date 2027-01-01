@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff
-      - run: ruff check src tests
+      - run: ruff check src tests benchmarks packaging
 
   unit:
     # Pure-Python tests (tool-dependent tests skip themselves when the tools are absent).
@@ -53,6 +53,8 @@ jobs:
         env:
           RNASEQ_PACKAGING_TESTS: "1"
         run: pytest tests/packaging -q
+      - name: The installer file is valid for plain sh
+        run: sh -n packaging/bootstrap/install.sh && dash -n packaging/bootstrap/install.sh
       - uses: actions/upload-artifact@v7
         with:
           name: dist
@@ -81,4 +83,50 @@ jobs:
       - name: Health check (functional)
         run: ./rnaseq_pipeline --check
       - name: All tests
-        run: ${MAMBA_ROOT_PREFIX}/envs/rnaseq-tools/bin/python -m pytest tests -q
+        # the tools environment is what users get, so it has no test programs; they are added only here
+        run: |
+          micromamba install -y -n rnaseq-tools -c conda-forge pytest pytest-xdist
+          ${MAMBA_ROOT_PREFIX}/envs/rnaseq-tools/bin/python -m pytest tests -q -n 3 --dist loadscope --ignore=tests/integration/test_stage_matrix.py
+          ${MAMBA_ROOT_PREFIX}/envs/rnaseq-tools/bin/python -m pytest tests/integration/test_stage_matrix.py -q -n 3
+
+  complete:
+    # Every test, none skipped, with the oldest and the newest Python (the job above uses the Python of the tools environment).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, python: "3.10"}
+          - {os: ubuntu-24.04, python: "3.13"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-file: src/rnaseq_pipeline/envs/rnaseq-tools.yml
+          environment-name: rnaseq-tools
+          cache-environment: true
+      - name: Create the R environment
+        run: micromamba create -y -f src/rnaseq_pipeline/envs/rnaseq-r.yml
+      - name: All tests, and none may be skipped
+        env:
+          RNASEQ_PACKAGING_TESTS: "1"
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          export RNASEQ_TOOLS_BIN="${MAMBA_ROOT_PREFIX}/envs/rnaseq-tools/bin" RNASEQ_RSCRIPT="${MAMBA_ROOT_PREFIX}/envs/rnaseq-r/bin/Rscript"
+          "$PYTHON" -m venv "$RUNNER_TEMP/tests" && PY="$RUNNER_TEMP/tests/bin/python" && export PATH="$RUNNER_TEMP/tests/bin:$PATH"
+          "$PY" -m pip install -q -e ".[dev]" pytest-xdist build pipx
+          "$PY" --version
+          "$PY" -m pytest tests -q -n 3 --dist loadscope --ignore=tests/integration/test_stage_matrix.py --junitxml=first.xml
+          "$PY" -m pytest tests/integration/test_stage_matrix.py -q -n 3 --junitxml=second.xml
+          "$PY" - <<'END'
+          import xml.etree.ElementTree as E
+          suites = [s for f in ("first.xml", "second.xml") for s in E.parse(f).getroot().iter("testsuite")]
+          total, skipped = (sum(int(s.get(k)) for s in suites) for k in ("tests", "skipped"))
+          print(f"{total} tests, {skipped} skipped")
+          raise SystemExit(0 if total and not skipped else "tests were skipped")
+          END

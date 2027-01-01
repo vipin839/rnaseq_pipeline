@@ -7,6 +7,7 @@ Python->R transition, DESeq2, plots, report, manifest, checkpoints and resume.
 Run:  ~/miniforge3/envs/rnaseq-tools/bin/python -m pytest tests/integration -q
 """
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ import sys
 
 import pytest
 
-from conftest import RSCRIPT, ROOT, have
+from conftest import RSCRIPT, ROOT, custom_organism_choice, have
 
 sys.path.insert(0, str(ROOT / "tests" / "data"))
 import make_synthetic  # noqa: E402
@@ -46,8 +47,9 @@ def run_cli(args, answers, timeout=1800):
 
 def new_project_answers(name, parent, fastq_dir, fasta, gtf):
     return ["1", name, str(parent), "5", str(fastq_dir), "", "1", "y",
-            "5", str(fasta), str(gtf), "Synthetic", "SYNTH1", "", "synth-v1", "y", "n", "1", "y",
-            "1", "1", "1", "1", "1",           # data, fastq, raw qc, gate screen, accept recommendation
+            custom_organism_choice(), str(fasta), str(gtf), "Synthetic", "SYNTH1", "", "synth-v1", "y", "n", "1", "y",
+            "1", "y",                          # data + the samples are bulk RNA-seq
+            "1", "1", "1", "1",                # fastq, raw qc, gate screen, accept recommendation
             "1", "1", "1", "1",                # trimming, reference, alignment, bam qc
             "1", "y",                          # strandedness + confirm inferred value
             "1", "1", "1",                     # stringtie, featurecounts, count matrix
@@ -158,11 +160,28 @@ def test_report_manifest_logs(project):
     assert m["commands"]["count"] > 20 and m["commands"]["log"] == "logs/commands.jsonl"
     for f in ("environment.yml", "package_versions.txt", "system_information.txt", "R_sessionInfo.txt"):
         assert (p / "pipeline_manifest" / f).exists()
+    # every checksum handed over with the project is that of the file as it is now, also of files written twice
+    assert len(m["checksums_sha256"]) > 100
+    assert [k for k, v in m["checksums_sha256"].items() if hashlib.sha256((p / k).read_bytes()).hexdigest() != v] == []
+    first = json.loads((p / "checkpoints" / "project_initialized.json").read_text())["outputs"]
+    assert first and all(hashlib.sha256((p / o["path"]).read_bytes()).hexdigest() == o["sha256"] for o in first)
     for f in ("pipeline.log", "command_history.log", "commands.jsonl", "software_versions.tsv"):
         assert (p / "logs" / f).exists()
     cmds = [json.loads(l) for l in (p / "logs" / "commands.jsonl").read_text().splitlines()]
     assert any(c["command"][0][0] == "hisat2" for c in cmds if c.get("command"))
     assert list((p / "config").glob("config_used_*.yaml"))
+
+
+def test_a_report_made_again_lists_no_outdated_checksum(project, tmp_path):
+    """The manifest cannot hold its own checksum or that of the report that is written after it."""
+    from rnaseq_pipeline import manifest, report_manager
+    dst = _copy_project(project[0], tmp_path)
+    ctx = _ctx(dst)
+    manifest.write(ctx)
+    report_manager.generate(ctx)
+    sums = json.loads((dst / "pipeline_manifest" / "manifest.json").read_text())["checksums_sha256"]
+    assert len(sums) > 100
+    assert [k for k, v in sums.items() if hashlib.sha256((dst / k).read_bytes()).hexdigest() != v] == []
 
 
 def test_resume_revalidates_without_rerun(project):
@@ -196,8 +215,8 @@ def test_corrupted_fastq_stops_pipeline(synth, tmp_path):
     cfg = tmp_path / "o.yaml"
     cfg.write_text(f"reference_store: {tmp_path / 'refstore'}\n")
     answers = ["1", "Broken", str(tmp_path / "projects"), "5", str(fq), "", "1", "y",
-               "5", str(synth / "genome.fa"), str(synth / "annotation.gtf"), "Synthetic", "SYNTH1", "", "v1", "y",
-               "n", "1", "y", "1", "1", "n", "8"]
+               custom_organism_choice(), str(synth / "genome.fa"), str(synth / "annotation.gtf"), "Synthetic", "SYNTH1", "", "v1", "y",
+               "n", "1", "y", "1", "y", "1", "n", "8"]
     r = run_cli(["--config", str(cfg), "--projects-dir", str(tmp_path / "projects")], answers, timeout=900)
     p = tmp_path / "projects" / "RNAseq_Broken"
     assert "STATUS: FAILED" in r.stdout and "Treat2" in r.stdout
@@ -677,8 +696,8 @@ def _drive_cli(args, answer, env, timeout=900, kill_when=None):
             pending.append(ch)
     t = threading.Thread(target=reader, daemon=True)
     t.start()
-    deadline, killed = time.time() + timeout, False
-    while proc.poll() is None and time.time() < deadline:
+    deadline, killed = time.monotonic() + timeout, False
+    while proc.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
         if kill_when and not killed and kill_when():
             proc.send_signal(signal.SIGTERM)
@@ -1039,3 +1058,163 @@ def test_wrong_project_path_is_explained_with_existing_projects(project, tmp_pat
         out = r.stdout + r.stderr
         assert "Traceback" not in out, out[-2000:]
         assert r.returncode == 1 and "RNAseq_E2E" in out, out[-2000:]            # names the projects that exist
+
+
+# ---------------------------------------------------------------- F10: moved, archived and read-only projects
+def _tree(root):
+    """Everything in a folder: type, size, content time and mode of every entry."""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for n in dirs + files:
+            f = Path(d) / n
+            st = f.lstat()
+            out[str(f.relative_to(root))] = (st.st_mode, st.st_size if not f.is_dir() else 0, st.st_mtime_ns)
+    return out
+
+
+def _own_everything(project, tmp_path):
+    """A copy with its own reads and reference store, so that both can be moved."""
+    p, _, cfg = project
+    state = json.loads((p / "project.json").read_text())
+    store = Path(state["reference"]["genome_fa"] if "genome_fa" in state["reference"] else
+                 next(o["path"] for o in json.loads((p / "checkpoints" / "reference_ready.json").read_text())["outputs"]
+                      if o["path"].startswith("/"))).parents[1]
+    reads = Path(os.readlink(p / "data" / "fastq" / "Ctrl1_R1.fastq.gz")).parent
+    old_store, old_reads = tmp_path / "first" / "store", tmp_path / "first" / "reads"
+    shutil.copytree(store, old_store)
+    shutil.copytree(reads, old_reads)
+    dst = _copy_project(p, tmp_path)
+    from rnaseq_pipeline import relocate
+    from rnaseq_pipeline.project import Project
+    q = Project.open(dst)
+    q.lock()
+    relocate.apply(q, store, old_store)
+    relocate.apply(q, reads, old_reads)
+    q.unlock()
+    (dst / ".lock").unlink()
+    return dst, old_store, old_reads, cfg
+
+
+def test_validation_changes_nothing_and_works_read_only(project, tmp_path):
+    """The archive is moved away from its first location and is read-only."""
+    p, _, cfg = project
+    dst = _copy_project(p, tmp_path)
+    entries = [dst, *dst.rglob("*")]
+    for f in entries:
+        if not f.is_symlink():
+            f.chmod(0o555 if f.is_dir() else 0o444)
+    before = _tree(dst)
+    try:
+        r = run_cli(["--config", str(cfg), "--validate-project", str(dst)], [], timeout=600)
+        assert _tree(dst) == before
+    finally:
+        for f in entries:
+            if not f.is_symlink():
+                f.chmod(0o755 if f.is_dir() else 0o644)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+    assert "EXISTING RESULTS: valid" in r.stdout
+    assert "WORK CAN CONTINUE HERE: no" in r.stdout and "read-only" in r.stdout and "HEALTH: PASS" in r.stdout
+
+
+def test_archive_with_missing_inputs_is_not_called_wrong(project, tmp_path):
+    dst, store, reads, cfg = _own_everything(project, tmp_path)
+    shutil.move(store, tmp_path / "s2")
+    shutil.move(reads, tmp_path / "r2")
+    r = run_cli(["--config", str(cfg), "--validate-project", str(dst)], [], timeout=600)
+    s = _area_summary(r.stdout)
+    assert r.returncode == 0, r.stdout[-3000:]
+    assert s["DATA"] == "WARNING" and s["REFERENCE"] == "WARNING" and s["DESEQ2 + RESULTS"] == "PASS", s
+    assert "EXISTING RESULTS: no error found, not fully confirmed" in r.stdout and "--relink" in r.stdout
+
+
+def test_relink_after_checksum_comparison_keeps_every_step(project, tmp_path):
+    dst, store, reads, cfg = _own_everything(project, tmp_path)
+    shutil.move(tmp_path / "first", tmp_path / "second")
+    genome = next((tmp_path / "second" / "store").rglob("*.fa"))
+    before = _tree(dst)
+    args = ["--config", str(cfg), "--project", str(dst), "--relink", str(tmp_path / "first"), str(tmp_path / "second")]
+
+    original = genome.read_bytes()                     # one other base in the middle: must be refused, nothing changes
+    genome.write_bytes(original[:900] + (b"A" if original[900:901] != b"A" else b"C") + original[901:])
+    r = run_cli([*args, "--yes"], [])
+    assert r.returncode == 1 and "DIFFERENT CONTENT" in r.stdout and "nothing was changed" in r.stdout, r.stdout[-2000:]
+    assert _tree(dst) == before
+    genome.write_bytes(original)
+
+    r = run_cli(args, ["n"])                           # only looked at
+    assert r.returncode == 1 and _tree(dst) == before
+    r = run_cli([*args, "--yes"], [])
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1500:]
+    r = run_cli(["--config", str(cfg), "--validate-project", str(dst)], [], timeout=600)
+    assert r.returncode == 0 and "PROJECT HEALTH: PASS" in r.stdout, r.stdout[-4000:]
+    assert "nothing to re-run; every step is valid" in r.stdout
+
+
+def test_old_records_are_a_warning_and_credentials_in_logs_are_reported(project, tmp_path):
+    p, _, cfg = project
+    dst = _copy_project(p, tmp_path)
+    for f in (dst / "checkpoints").glob("*.json"):     # as written by version 1.1.2: no full checksums
+        d = json.loads(f.read_text())
+        d.pop("schema", None)
+        for o in d["outputs"]:
+            o.pop("sha256", None)
+            o.pop("ctime_ns", None)
+        f.write_text(json.dumps(d))
+    from rnaseq_pipeline.checkpoint import Checkpoints
+    from rnaseq_pipeline.project import Project
+    cp = Checkpoints(Project.open(dst))
+    for f in sorted((dst / "checkpoints").glob("*.json")) * 16:
+        d = json.loads(f.read_text())
+        d["depends_on"] = {k: cp.fingerprint(k) for k in d["depends_on"]}
+        f.write_text(json.dumps(d))
+    log = dst / "logs" / "pipeline.log"
+    log.write_text(log.read_text() + "GET https://example.invalid/?api_key=OldVersionKey12345&db=sra\n")
+    kept = log.read_bytes()
+    r = run_cli(["--config", str(cfg), "--validate-project", str(dst)], [], timeout=600)
+    s = _area_summary(r.stdout)
+    assert r.returncode == 0 and s["QUANTIFICATION"] == "WARNING" and s["SECURITY"] == "WARNING", r.stdout[-4000:]
+    assert "older version" in r.stdout and "logs/pipeline.log" in r.stdout
+    assert log.read_bytes() == kept and "OldVersionKey12345" not in r.stdout
+
+
+# ---------------------------------------------------------------- project records on a real analysis
+def test_real_project_has_a_run_record_guides_and_a_portable_bundle(project, tmp_path):
+    import zipfile
+    from rnaseq_pipeline import runs
+    from rnaseq_pipeline.project import Project
+    p, _, cfg = project
+    rec = runs.latest(Project.open(p))
+    assert rec["status"] == "complete" and len(rec["steps"]) == 15 and len(rec["samples_in_order"]) == 6
+    c = json.loads((p / "results_index.json").read_text())["comparisons"][0]
+    assert (c["numerator"], c["denominator"]) == ("Treatment", "Control") and (p / c["all_genes"]).exists()
+    assert "The analysis is complete" in (p / "README.txt").read_text()
+    kept = p / "runs" / rec["run_id"] / "files"
+    assert (kept / "reports" / "final_pipeline_report.html").exists()
+
+    small, full = tmp_path / "results.zip", tmp_path / "full.zip"
+    base = ["--config", str(cfg), "--project", str(p), "--yes"]
+    assert run_cli([*base, "--export", str(small)], []).returncode == 0
+    assert run_cli([*base, "--export", str(full), "--export-kind", "project", "--include", "reads",
+                    "--include", "reference"], []).returncode == 0
+    with zipfile.ZipFile(small) as z:
+        import base64
+        import gzip
+        import re
+        for n in z.namelist():
+            text = z.read(n).decode(errors="replace")
+            for block in re.findall(r"H4sI[A-Za-z0-9+/=]{100,}", text):       # compressed data inside MultiQC reports
+                text += gzip.decompress(base64.b64decode(block)).decode(errors="replace")
+            assert str(p)[1:] not in text and str(Path.home())[1:] + "/" not in text and FAKE_KEY not in text, n
+        page = z.read("reports/final_pipeline_report.html").decode()
+        for link in set(re.findall(r"(?:href|src)=['\"]\.\./([^'\"#]+)", page)):
+            assert link in z.namelist() or any(n.startswith(link.rstrip("/") + "/") for n in z.namelist()), link
+    # opened elsewhere, with the reference taken from the bundle: everything is confirmed, nothing has to run again
+    dst = tmp_path / "elsewhere" / "RNAseq_E2E"
+    with zipfile.ZipFile(full) as z:
+        z.extractall(dst)
+    store = json.loads((p / "project.json").read_text())["reference"]["store"]
+    r = run_cli(["--config", str(cfg), "--project", str(dst), "--yes", "--relink", store,
+                 str(dst / "external" / "reference")], [])
+    assert r.returncode == 0, r.stdout[-3000:]
+    r = run_cli(["--config", str(cfg), "--validate-project", str(dst)], [], timeout=600)
+    assert "PROJECT HEALTH: PASS" in r.stdout and "nothing to re-run" in r.stdout, r.stdout[-4000:]

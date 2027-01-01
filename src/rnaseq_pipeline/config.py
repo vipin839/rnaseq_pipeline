@@ -1,6 +1,7 @@
 """Configuration loading, merging, validation and snapshotting."""
 import copy
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -85,6 +86,59 @@ ALIGNERS = {"hisat2": ("HISAT2", "SUPPORTED AND VALIDATED"),
             "star": ("STAR", "NOT AVAILABLE — planned; not implemented or validated in this version")}
 
 
+# Additional arguments that would redirect or add files, change what one count means, hide reads from the checks, or
+# contradict a setting that is shown in the report. Everything else is passed on.
+_FILES, _UNITS, _PIPELINE = ("it changes where or which files are written or read",
+                             "it changes what is counted, so the read totals could no longer be checked",
+                             "it is set by the pipeline")
+RESERVED = {
+    "fastp_parameters": {
+        _FILES: "-i --in1 -I --in2 -o --out1 -O --out2 --unpaired1 --unpaired2 --overlapped_out --failed_out --merged_out "
+                "--stdin --stdout -j --json -h --html -s --split -S --split_by_lines -d --split_prefix_digits",
+        _UNITS: "-m --merge --include_unmerged --interleaved_in --reads_to_process",
+        _PIPELINE: "-w --thread -R --report_title",
+        "use the setting of the same name": "-q --qualified_quality_phred -u --unqualified_percent_limit -l "
+                                            "--length_required -r --cut_right --cut_right_window_size "
+                                            "--cut_right_mean_quality --detect_adapter_for_pe"},
+    "hisat2_build": {_FILES: "-c -r --noref -3 --justref", _PIPELINE: "-p --ss --exon"},
+    "hisat2_parameters": {
+        _FILES: "-x -1 -2 -U -S --sra-acc --un --un-gz --un-bz2 --al --al-gz --al-bz2 --un-conc --un-conc-gz "
+                "--un-conc-bz2 --al-conc --al-conc-gz --al-conc-bz2 --met-file --summary-file "
+                "--novel-splicesite-outfile --novel-splicesite-infile",
+        _UNITS: "--no-unal --no-hd --no-sq -u --upto -s --skip -f -r -c -F --qseq",
+        "results could differ between runs": "--non-deterministic",
+        _PIPELINE: "-p --threads --new-summary --rg --rg-id",
+        "use the setting of the same name": "--dta --known-splicesite-infile --no-mixed --no-discordant"},
+    "stringtie_parameters": {
+        _FILES: "-G -o -A -C -b -l --merge --ref --cram-ref", _PIPELINE: "-p --rf --fr",
+        _UNITS: "-L --mix", "use the settings reference_guided_only and ballgown_tables": "-e -B"},
+    "featurecounts_parameters": {
+        _FILES: "-a -o -R --Rpath -J -G --tmpDir -F --extraAttributes",
+        _UNITS: "-f -O --byReadGroup -L -p --countReadPairs", _PIPELINE: "-T -s",
+        "use the setting for it": "-t -g -B -C -M --fraction --primary -Q"},
+}
+
+
+def conflicting_arguments(key, extra):
+    """Problems of the additional arguments of one program; also finds '-o=x', '-ox' and shortened long names."""
+    out = []
+    for arg in (str(x).strip() for x in extra):
+        if not arg.startswith("-"):
+            continue
+        name = re.split(r"[=\s]", arg, maxsplit=1)[0]
+        for why, options in RESERVED[key].items():
+            for opt in options.split():
+                hit = name == opt or (opt.startswith("--") and len(name) > 4 and opt.startswith(name)) or (
+                    not opt.startswith("--") and not name.startswith("--") and name.startswith(opt))
+                if hit:
+                    out.append(f"'{arg}' cannot be used: {why}")
+                    break
+            else:
+                continue
+            break
+    return out
+
+
 def validate(cfg, cores=None, ram_gb=None):
     """Return a list of human-readable problems (empty if valid)."""
     errs = []
@@ -146,10 +200,14 @@ def validate(cfg, cores=None, ram_gb=None):
     chk(V.positive_int, fc.get("min_mapping_quality"), "featurecounts.min_mapping_quality", 0, 255)
     if not fc.get("feature_type") or not fc.get("attribute"):
         errs.append("featurecounts feature_type and attribute must be set")
-    for key in ("fastp_parameters", "hisat2_parameters", "stringtie_parameters", "featurecounts_parameters"):
+    for key in ("fastp_parameters", "hisat2_build", "hisat2_parameters", "stringtie_parameters", "featurecounts_parameters"):
         extra = (cfg.get(key) or {}).get("extra_args", [])
         if not isinstance(extra, list) or not all(isinstance(x, (str, int, float)) for x in extra):
             errs.append(f"{key}.extra_args must be a list of strings")
+        else:
+            errs += [f"{key}.extra_args: {x}" for x in conflicting_arguments(key, extra)]
+    if fc.get("fractional") and not fc.get("count_multimapping"):
+        errs.append("featurecounts_parameters.fractional needs count_multimapping: true (featureCounts refuses it alone)")
     chk(V.number, cfg.get("min_overall_alignment_rate_fail"), "min_overall_alignment_rate_fail", 0, 100)
     chk(V.number, cfg.get("min_overall_alignment_rate_warn"), "min_overall_alignment_rate_warn", 0, 100)
     n = cfg.get("ncbi") or {}

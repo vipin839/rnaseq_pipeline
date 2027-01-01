@@ -1,4 +1,5 @@
 """Project directory layout and persistent project state (project.json)."""
+import errno
 import fcntl
 import json
 import os
@@ -8,7 +9,9 @@ from pathlib import Path
 
 from . import PipelineError, __version__
 from . import config as C
+from . import migrations
 from . import validators as V
+from .evidence import write_json
 from .secrets import strip_user_settings
 
 # Overridden by config key `projects_dir` or --projects-dir; never inside the (possibly read-only) package.
@@ -48,12 +51,13 @@ class Project:
         root = parent / f"RNAseq_{name}" if not name.startswith("RNAseq_") else parent / name
         if root.exists() and any(root.iterdir()):
             raise PipelineError(f"project directory already exists and is not empty: {root}",
-                                remedy="choose another name or use 'Resume Existing Project'")
+                                remedy="choose another name or use 2 (Resume a project)")
         p = cls(root)
         for d in LAYOUT:
             (root / d).mkdir(parents=True, exist_ok=True)
         p.state = {
-            "project_id": str(uuid.uuid4()), "name": name, "created": now(),
+            "schema": migrations.CURRENT, "project_id": str(uuid.uuid4()), "name": name, "display_name": name,
+            "created": now(),
             "pipeline_version": __version__, "data_source": None, "accessions": [],
             "samples": {}, "read_type": None, "reference": None, "strandedness": None,
             "qc_decision": None, "design": None, "selected_samples": None, "history": [],
@@ -65,15 +69,31 @@ class Project:
 
     @classmethod
     def open(cls, root):
+        """Load a project. Never writes: a project can be inspected on read-only storage or as an archive.
+        Work on a project starts with lock(), which also calls prepare()."""
         p = cls(root)
         if not p.state_file.exists():
             raise PipelineError(f"not a pipeline project (no project.json): {p.root}")
-        with open(p.state_file, encoding="utf-8") as f:
-            p.state = json.load(f)
-        for d in LAYOUT:  # repair missing dirs silently (never deletes)
-            (p.root / d).mkdir(parents=True, exist_ok=True)
-        p._remove_stored_credentials()
+        p.reload()
         return p
+
+    def reload(self):
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise PipelineError(f"the project file is damaged: {self.state_file}", cause=str(e),
+                                remedy="restore project.json from a backup; the results themselves are not affected"
+                                ) from e
+        if not isinstance(state, dict) or not isinstance(state.get("samples"), dict) or not state.get("name"):
+            raise PipelineError(f"not a pipeline project file: {self.state_file}")
+        self.state = state
+
+    def prepare(self):
+        """Recreate missing folders and drop credentials an older version stored (needs the project lock)."""
+        for d in LAYOUT:
+            (self.root / d).mkdir(parents=True, exist_ok=True)
+        self._remove_stored_credentials()
+        migrations.apply(self)
 
     def _remove_stored_credentials(self):
         """Older versions copied the NCBI API key/email into the project config; remove them."""
@@ -94,30 +114,41 @@ class Project:
         return sorted(d for d in parent.iterdir() if (d / "project.json").exists())
 
     def save(self):
-        tmp = self.state_file.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, indent=2, default=str)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.state_file)
+        write_json(self.state_file, self.state)
 
     # ---------- locking (one pipeline process per project) ----------
-    def lock(self):
+    def lock(self, prepare=True):
+        if self._lock_fh:
+            return
+        lock_file = self.root / ".lock"
         try:
-            self._lock_fh = open(self.root / ".lock", "w")
-        except PermissionError as e:
+            # never truncated before the lock is held: the file names the process that owns the project
+            fh = open(lock_file, "a+", encoding="utf-8")
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
             raise PipelineError(f"the project folder is read-only for your user: {self.root}",
                                 cause="work on a project writes results, logs and checkpoints into its folder",
                                 remedy=f"check it without changes: rnaseq-pipeline --validate-project '{self.root}'; "
                                        f"to continue it, make it writable (chmod -R u+w '{self.root}') or copy it "
                                        "to a writable location") from e
         try:
-            fcntl.flock(self._lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise PipelineError("this project is already open in another pipeline process",
+            fh.seek(0)
+            owner = fh.read(20).strip()
+            fh.close()
+            raise PipelineError("this project is already open in another pipeline process"
+                                + (f" (process {owner})" if owner.isdigit() else ""),
                                 remedy="close the other session first") from None
-        self._lock_fh.write(str(os.getpid()))
-        self._lock_fh.flush()
+        self._lock_fh = fh
+        fh.truncate(0)
+        fh.write(str(os.getpid()))
+        fh.flush()
+        if self.state_file.exists():
+            self.reload()       # another process may have changed the project between open() and lock()
+            if prepare:
+                self.prepare()
 
     def unlock(self):
         if self._lock_fh:
@@ -144,11 +175,13 @@ class Project:
         C.save_yaml(strip_user_settings(cfg), self.config_path)
 
     def rel(self, p):
-        p = Path(p)
-        try:
-            return str(p.resolve().relative_to(self.root))
-        except ValueError:
-            return str(p)
+        """Path as recorded in the project: relative when the file is reached inside the project, also if it is a
+        link to a file elsewhere (the content is recorded separately), so records stay valid when the project moves."""
+        p = Path(os.path.abspath(self.root / p))
+        for candidate in (p, p.parent.resolve() / p.name):   # the project itself may be reached through a link
+            if candidate.is_relative_to(self.root):
+                return str(candidate.relative_to(self.root))
+        return str(p)
 
     def abs(self, p):
         p = Path(p)
@@ -163,6 +196,10 @@ class Project:
         sid = V.sample_name(sid)
         if sid in self.samples:
             raise PipelineError(f"duplicate sample name: {sid}")
+        alike = [s for s in self.samples if s.casefold() == sid.casefold()]
+        if alike:       # the files of both would be one and the same on a Windows or macOS disk, and people mix them up
+            raise PipelineError(f"sample names differ only in upper and lower case: {alike[0]} and {sid}",
+                                remedy="give one of them a clearly different name")
         rec = {"id": sid, "status": "OK", "fail_reason": None, "metadata": {}}
         rec.update(fields)
         self.samples[sid] = rec

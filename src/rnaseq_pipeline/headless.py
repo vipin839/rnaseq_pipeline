@@ -19,6 +19,9 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .evidence import write_json
+from .secrets import scrub_data
+
 CONTRACT_VERSION = 1
 
 EXIT_OK = 0             # every step completed and validated
@@ -33,6 +36,7 @@ KINDS = ("yes_no", "choose", "choose_many", "text", "design")
 # Every question the pipeline can ask while running its steps. A prompt reached in headless mode without one of
 # these keys is a contract violation and fails the run (it is never answered with a default).
 DECISION_KEYS = {
+    "library.confirm_bulk": "are all samples bulk RNA-seq (not single-cell, single-nucleus or spatial)?",
     "samples.continue_after_failures": "some samples failed a step; continue with the remaining ones?",
     "quality_gate.trimming": "trim adapters/low-quality ends with fastp, or not",
     "quality_gate.continue_with_review_samples": "continue although samples are flagged REVIEW",
@@ -69,14 +73,7 @@ def utcnow():
 
 
 def _atomic_json(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, default=str)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    write_json(path, scrub_data(data))
 
 
 def fingerprint(kind, key, prompt, options, extra):
@@ -148,8 +145,10 @@ class Session:
         self.warnings = 0
         self._events = open(self.events_path, "a", encoding="utf-8")
         self._stdout = None
-        if self.request_path.exists():    # an old request is answered or obsolete once a new run starts
-            self.request_path.unlink()
+        # The caller holds the project lock, so no other run is using these files. An old request or final status is
+        # obsolete once a new run starts: if this run is killed, it must not look like the outcome of the old one.
+        self.request_path.unlink(missing_ok=True)
+        self.status_path.unlink(missing_ok=True)
 
     # ---------------------------------------------------------------- output capture / events
     def capture_output(self):
@@ -165,7 +164,7 @@ class Session:
     def emit(self, type_, **fields):
         rec = {"contract_version": CONTRACT_VERSION, "time": utcnow(), "ts": time.time(), "type": type_,
                "stage": self.stage, **fields}
-        self._events.write(json.dumps(rec, default=str) + "\n")
+        self._events.write(json.dumps(scrub_data(rec), default=str) + "\n")
         self._events.flush()
 
     def message(self, level, text):
@@ -250,7 +249,7 @@ class Session:
         if rec:
             entry.update(answered_by=rec.get("answered_by"), answered_at=rec.get("answered_at"))
         with open(self.applied_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
+            f.write(json.dumps(scrub_data(entry), default=str) + "\n")
         if not implied:
             self.emit("decision_applied", key=key, value=value)
 
@@ -296,17 +295,28 @@ def create_project(spec, projects_dir, base_cfg):
         raise ContractError(f"project spec must be an object with contract_version {CONTRACT_VERSION}")
     name = V.project_name(str(spec.get("name") or ""))
     overrides = spec.get("config") or {}
+    if not isinstance(overrides, dict):
+        raise ContractError("'config' must be an object")
+    mode = spec.get("import_mode") or "symlink"
+    if mode not in ("symlink", "copy"):
+        raise ContractError("import_mode must be 'symlink' or 'copy'")
     unknown = sorted(set(overrides) - set(CONFIG_ALLOWLIST))
     if unknown:
         raise ContractError(f"config keys not allowed in a project spec: {', '.join(unknown)}")
     cfg = C.deep_merge(base_cfg, overrides)
     C.require_valid(cfg, os.cpu_count())
 
+    library = spec.get("library_type")       # optional; without it the first run asks 'library.confirm_bulk'
+    if library not in (None, "bulk"):
+        raise ContractError("library_type must be 'bulk'; single-cell, single-nucleus and spatial data are not supported")
+
     raw = spec.get("samples")
     if not isinstance(raw, list) or len(raw) < 2:
         raise ContractError("'samples' must list at least 2 samples")
     samples, ids = [], set()
     for r in raw:
+        if not isinstance(r, dict) or any(not isinstance(r.get(k), (str, type(None))) for k in ("r1", "r2")):
+            raise ContractError("every entry of 'samples' must be an object with an id and file names")
         sid = V.sample_name(str(r.get("id") or ""))
         if sid in ids:
             raise ContractError(f"duplicate sample id {sid}")
@@ -328,7 +338,11 @@ def create_project(spec, projects_dir, base_cfg):
     if len({s["r2"] is None for s in samples}) > 1:
         raise ContractError("mixture of paired-end and single-end samples (one layout per project)")
 
+    data_manager.check_distinct_files(samples)
+
     ref_spec = spec.get("reference") or {}
+    if not isinstance(ref_spec, dict) or not isinstance(ref_spec.get("package"), (str, type(None))):
+        raise ContractError("'reference' must be an object; its 'package' is a name")
     kind = ref_spec.get("kind")
     if kind == "catalog":
         cat = C.load_catalog()
@@ -367,13 +381,15 @@ def create_project(spec, projects_dir, base_cfg):
     p = Project.create(name, projects_dir, base_config=cfg)
     p.lock()
     try:
-        (p.path("pipeline_manifest", "system_information.txt")).write_text(
-            "\n".join(f"{k}: {v}" for k, v in info.items()) + "\n")
-        Checkpoints(p).write("project_initialized", [p.path("pipeline_manifest", "system_information.txt")],
+        created_on = p.path("pipeline_manifest", "system_at_creation.txt")   # the report writes its own record later
+        created_on.write_text("\n".join(f"{k}: {v}" for k, v in info.items()) + "\n")
+        Checkpoints(p).write("project_initialized", [created_on],
                              params={"name": name, "created_by": "headless"})
-        data_manager.import_local(p, samples, spec.get("import_mode") or "symlink")
+        data_manager.import_local(p, samples, mode)
         p.state["data_source"] = "local"
         p.state["reference"] = ref
+        if library is not None:
+            data_manager.declare_bulk(p, list(p.samples), "project spec", ["declared by the client that made the project"])
         p.state["created_by"] = {"interface": "headless", "contract_version": CONTRACT_VERSION,
                                  "client": str(spec.get("client") or "")[:100]}
         p.save()

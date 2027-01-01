@@ -6,6 +6,7 @@ The result is a recommendation; the user makes the final decision.
 import html
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 
@@ -74,6 +75,12 @@ def metrics_from_fastqc(zip_path):
     m["adapter_max_percent"] = round(max((_float(v) for r in ad for v in r[1:]), default=0.0), 3)
     ov = mods.get("Overrepresented sequences", {}).get("rows", [])
     m["overrepresented_max_percent"] = round(max((_float(r[2]) for r in ov if len(r) > 2), default=0.0), 3)
+    # reads without an insert: FastQC names the adapter here, while its adapter curve can stay near zero
+    ad = [r for r in ov if len(r) > 3 and re.search(r"adapter|primer", r[3], re.I)]
+    m["adapter_reads_percent"] = round(sum(_float(r[2]) for r in ad), 3)
+    m["adapter_reads_source"] = re.sub(r" \(\d+% over.*", "", ad[0][3]) if ad else ""
+    m["overrepresented_other_percent"] = round(max((_float(r[2]) for r in ov if len(r) > 2 and r not in ad),
+                                                   default=0.0), 3)
     dup = mods.get("Sequence Duplication Levels", {}).get("extra", {})
     dd = dup.get("Total Deduplicated Percentage")
     m["duplication_percent"] = round(100 - dd, 2) if dd is not None else math.nan
@@ -125,8 +132,12 @@ def assess(per_file, thresholds, paired):
             lq = m["min_lower_quartile"]
             if not math.isnan(lq) and lq < T["per_base_lower_quartile_min"]:
                 flag("REVIEW", f"{p}per-base lower quartile falls to Q{lq:.0f}")
-            if m["overrepresented_max_percent"] > T["overrepresented_max_percent"]:
-                flag("REVIEW", f"{p}overrepresented sequence at {m['overrepresented_max_percent']:.2f}% "
+            if m.get("adapter_reads_percent", 0) > T["overrepresented_max_percent"]:
+                flag("REVIEW", f"{p}{m['adapter_reads_percent']:.2f}% of the reads are only adapter, without a "
+                     f"fragment (FastQC: {m['adapter_reads_source']}); they cannot align")
+            other = m.get("overrepresented_other_percent", m["overrepresented_max_percent"])
+            if other > T["overrepresented_max_percent"]:
+                flag("REVIEW", f"{p}overrepresented sequence at {other:.2f}% "
                      "(common in RNA-seq for abundant transcripts; inspect FastQC)")
             if m["n_content_max_percent"] > T["n_content_max_percent"]:
                 flag("REVIEW", f"{p}N content up to {m['n_content_max_percent']:.1f}% at some positions")

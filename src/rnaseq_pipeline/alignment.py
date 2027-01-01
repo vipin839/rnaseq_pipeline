@@ -3,7 +3,9 @@ import os
 import re
 from pathlib import Path
 
-from . import PipelineError, runner, ui
+from . import PipelineError, dependency_manager, runner, ui
+from .evidence import digest
+from .reference_manager import index_files
 
 
 def show_aligners():
@@ -53,6 +55,27 @@ def hisat2_command(project, sid, ref, cfg, threads, summary_file):
     return cmd
 
 
+def request(project, sid, ref, cfg, reads):
+    """What this sample's alignment is made from: read, index and splice-site contents, options and tool versions.
+    File locations and thread counts are left out (they do not change the alignments)."""
+    r1, r2 = project.fastqs(sid)
+    role = {str(r1): "<R1>", str(r2): "<R2>", str(ref["index_prefix"]): "<INDEX>",
+            str(ref.get("splice_sites")): "<SPLICE_SITES>"}
+    cmd = [role.get(str(c), str(c)) for c in hisat2_command(project, sid, ref, cfg, 0, "<SUMMARY>")]
+    del cmd[cmd.index("-p"):cmd.index("-p") + 2]
+    ss = ref.get("splice_sites") if "<SPLICE_SITES>" in cmd else None
+    return {"schema": 1, "layout": "paired" if r2 else "single", "input_reads": reads,
+            "reads": [digest(f) for f in (r1, r2) if f],
+            "index": {f.name.split(".", 1)[1]: digest(f) for f in index_files(ref["index_prefix"]) or []},
+            "splice_sites": digest(ss) if ss else None, "command": cmd,
+            "tools": {t: dependency_manager.version_of(t) for t in ("hisat2", "samtools")}}
+
+
+def outputs(project, sid):
+    bam = project.path("alignment", "bam", f"{sid}.sorted.bam")
+    return [bam, Path(str(bam) + ".bai"), project.path("alignment", "reports", f"{sid}.hisat2.summary")]
+
+
 def parse_hisat2_summary(path):
     text = Path(path).read_text()
     out = {}
@@ -75,16 +98,16 @@ def parse_hisat2_summary(path):
 
 
 def align_sample(project, sid, ref, cfg, threads, mem_gb, log_file):
-    bam_dir = project.path("alignment", "bam")
-    rep_dir = project.path("alignment", "reports")
+    """Align one sample. BAM, index and summary are completed under partial names and then moved into place
+    together, so a run that is killed at any point never leaves a mixture of old and new files that looks whole."""
+    final, final_bai, final_summary = outputs(project, sid)
     tmp_dir = project.path("temp", f"sort_{sid}")
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    partial = bam_dir / f"{sid}.partial.bam"
-    final = bam_dir / f"{sid}.sorted.bam"
-    summary = rep_dir / f"{sid}.hisat2.summary"
-    for stale in (partial, Path(str(partial) + ".bai")):
-        if stale.exists():
-            stale.unlink()  # our own incomplete output from an interrupted run
+    partial = final.with_name(f"{sid}.partial.bam")
+    partial_bai = Path(str(partial) + ".bai")
+    summary = project.path("temp", f"{sid}.hisat2.summary.partial")
+    for stale in (partial, partial_bai, summary):
+        stale.unlink(missing_ok=True)  # our own incomplete output from an interrupted run
     for t in tmp_dir.glob("*"):
         t.unlink()
     h = hisat2_command(project, sid, ref, cfg, threads, summary)
@@ -95,9 +118,13 @@ def align_sample(project, sid, ref, cfg, threads, mem_gb, log_file):
     if runner.DRY_RUN:
         return final
     runner.run(["samtools", "quickcheck", "-v", partial], stage="alignment", sample=sid, log_file=log_file)
-    os.replace(partial, final)
-    runner.run(["samtools", "index", "-@", str(threads), final], stage="alignment", sample=sid,
+    runner.run(["samtools", "index", "-@", str(threads), partial], stage="alignment", sample=sid,
                log_file=log_file, description=f"{sid}: indexing BAM")
+    for old in (final_bai, final_summary, final):
+        old.unlink(missing_ok=True)
+    os.replace(summary, final_summary)
+    os.replace(partial_bai, final_bai)
+    os.replace(partial, final)
     try:
         tmp_dir.rmdir()
     except OSError:

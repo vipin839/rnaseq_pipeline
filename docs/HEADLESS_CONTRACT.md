@@ -32,13 +32,18 @@ rnaseq-pipeline [--config FILE] [--projects-dir DIR] --create-project spec.json
 }
 ```
 
+- **Library type.** `"library_type": "bulk"` states that the user confirmed that all samples are bulk RNA-seq (not
+  single-cell, single-nucleus or spatial). Any other value is refused. The field is optional, so specs of older clients
+  stay valid; without it the first run stops with exit 75 and the yes/no decision `library.confirm_bulk`. A client must
+  show this question to the user and must not answer it by itself.
 - **Samples are explicit.** The caller shows the detected pairing to the user and sends the confirmed list. Paths
-  must be absolute, existing FASTQ files. There is one layout per project (all paired-end or all single-end), and at
+  must be absolute, existing FASTQ files, and no file may be given twice. There is one layout per project (all paired-end or all single-end), and at
   least 2 samples. An optional `bio_unit` groups technical runs of one library.
 - **Reference.** Either `{"kind": "catalog", "package": KEY}`, with keys from `--describe`, or
   `{"kind": "custom", "fasta", "gtf", "organism", "assembly", "annotation_assembly", "annotation_release"}`. A custom
   genome and annotation built on different assemblies are rejected; headless mode has no override.
-- **Settings.** `config` accepts only the keys in `config_allowlist` and is validated like any configuration.
+- **Settings.** `config` accepts only the keys in `config_allowlist` and is validated like any configuration. `import_mode` is
+  `symlink` (default) or `copy`; any other value is refused.
 - **Output.** stdout carries only JSON: `{"project_dir", "project_id", "samples", "reference"}`. On error, exit code 2
   and `{"error": {"problem", "remedy"}}`. Progress messages go to stderr.
 
@@ -62,7 +67,7 @@ rnaseq-pipeline [--config FILE] --headless-run PROJECT_DIR [--decisions FILE] [-
 
 | File | Content |
 |---|---|
-| `status.json` | Written last, atomically: `state` (`completed`, `failed`, `awaiting_decision`, `stopped`, `terminated`), `exit_code`, `stage`, `finished_at`; `error` {stage, sample, problem, cause, remedy, impact, retry} when failed; `decision_request` when awaiting a decision; `warnings` (count) when completed. |
+| `status.json` | Removed when a run starts and written last, atomically: while it is absent the run is active, or was killed before it could report. `state` (`completed`, `failed`, `awaiting_decision`, `stopped`, `terminated`), `exit_code`, `stage`, `finished_at`; `error` {stage, sample, problem, cause, remedy, impact, retry} when failed; `decision_request` when awaiting a decision; `warnings` (count) when completed. |
 | `events.jsonl` | Append-only events, one JSON object per line, each with `contract_version`, `time`, `ts`, `type` and `stage`. Types: `run_started`, `stage_started` {index, title}, `stage_valid`, `stage_completed` {summary}, `stage_failed` {problem}, `stage_stopped` {reason}, `message` {level, message}, `decision_required` {key, fingerprint}, `decision_applied` {key, value}, `decision_implied` {key}, `run_finished` {state, exit_code}. |
 | `decision_request.json` | The open question (see below). Removed when the next run starts. |
 | `decisions.json` | Written by the **caller**: the recorded answers. |
@@ -114,6 +119,7 @@ The caller records the answer in `decisions.json`:
 | `strandedness.accept_inferred` | yes_no | Use the inferred strandedness? If false, `strandedness.select` follows. |
 | `strandedness.select` | choose | 0 = unstranded, 1 = forward, 2 = reverse. |
 | `count_matrix.sum_technical_replicates` | yes_no | Sum runs of the same biological sample? `extra.groups`. |
+| `library.confirm_bulk` | yes_no | Are all samples bulk RNA-seq? Asked in the first step that runs, once; again only for new or replaced samples. `extra` has `samples` and `evidence`. Projects of older versions are asked when a step has to run again; finished results stay valid. |
 | `design.confirm` | design | The experimental design (below). |
 
 **`design.confirm`.** The request's `extra` has `samples` (in count-matrix order), `sample_info` and `public_fields`

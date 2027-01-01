@@ -44,3 +44,9 @@ def good_pair(tmp_path):
     recs1 = [(f"r{i}/1", "ACGT" * 10, "I" * 40) for i in range(100)]
     recs2 = [(f"r{i}/2", "TTGA" * 10, "I" * 40) for i in range(100)]
     return (write_fastq(tmp_path / "S1_R1.fastq.gz", recs1), write_fastq(tmp_path / "S1_R2.fastq.gz", recs2))
+
+
+def custom_organism_choice():
+    """Menu number of "Custom organism" in the reference setup: after every catalog organism and the NCBI search."""
+    from rnaseq_pipeline import config
+    return str(len(config.load_catalog()["organisms"]) + 2)

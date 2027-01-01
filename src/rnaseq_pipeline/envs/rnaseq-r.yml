@@ -11,6 +11,7 @@ dependencies:
   - bioconductor-apeglm
   - r-ggplot2
   - r-ggrepel
+  - r-scales
   - r-pheatmap
   - r-rcolorbrewer
   - r-data.table

@@ -69,7 +69,10 @@ def run(tmp_path_factory):
             break
         req = status["decision_request"]
         asked.append(req["key"])
-        if req["key"] == "quality_gate.trimming":
+        if req["key"] == "library.confirm_bulk":                     # a spec without library_type, as older clients send
+            assert req["kind"] == "yes_no" and len(req["extra"]["samples"]) == 6
+            answer(project, req, True)
+        elif req["key"] == "quality_gate.trimming":
             answer(project, req, 0)                                  # accept the recommendation
         elif req["key"] == "strandedness.accept_inferred":
             answer(project, req, True)
@@ -96,7 +99,7 @@ def test_project_created_from_spec(run):
 
 
 def test_every_scientific_decision_was_asked_not_guessed(run):
-    assert run["asked"][0] == "quality_gate.trimming"
+    assert run["asked"][:2] == ["library.confirm_bulk", "quality_gate.trimming"]
     assert "strandedness.accept_inferred" in run["asked"]
     # the invalid design (no reference level) was asked again instead of being completed automatically
     assert run["asked"].count("design.confirm") == 2

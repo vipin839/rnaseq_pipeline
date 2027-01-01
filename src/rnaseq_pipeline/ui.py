@@ -1,9 +1,12 @@
 """Terminal output and prompts. All user interaction goes through here."""
+import codecs
 import logging
+import os
 import shutil
 import sys
+import textwrap
 
-from . import UserAbort
+from . import UserAbort, logger
 from .secrets import scrub
 
 log = logging.getLogger("rnaseq")
@@ -22,8 +25,47 @@ VERBOSE = False
 HEADLESS = None
 
 
+# characters of our own texts that a terminal without UTF-8 cannot show
+_PLAIN = {"\u2014": "-", "\u2013": "-", "\u2192": "->", "\u2265": ">=", "\u2264": "<=", "\u00d7": "x", "\u2026": "...",
+          "\u00b7": "-", "\u2248": "~", "\u2212": "-", "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+          "\u21d2": "=>", "\u00b5": "u"}
+
+
+def _plain(e):
+    if not isinstance(e, UnicodeEncodeError):
+        return "\ufffd", e.end
+    return "".join(_PLAIN.get(c, "?") for c in e.object[e.start:e.end]), e.end
+
+
+codecs.register_error("rnaseq_plain", _plain)
+
+
+def prepare_streams():
+    """A terminal or pipe that cannot show a character gets a plain one; it never stops the program."""
+    for s in (sys.stdout, sys.stderr, sys.stdin):
+        try:
+            s.reconfigure(errors="rnaseq_plain")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def _use_color():
-    return sys.stdout.isatty()
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+def strong(text):
+    return f"\033[1m{text}{_RESET}" if _use_color() else text
+
+
+def fill(text, first="", rest=""):
+    """Wrap for a terminal. Text for files and pipes stays on one line, so that programs can read it; words such as
+    paths are never cut, so that they can be copied."""
+    text = scrub(str(text))
+    if not sys.stdout.isatty():
+        return first + text
+    return "\n".join(textwrap.fill(line, max(width(), 30), initial_indent=first if i == 0 else rest,
+                                   subsequent_indent=rest, break_long_words=False, break_on_hyphens=False)
+                     for i, line in enumerate(text.split("\n"))) or first
 
 
 def status(tag, message):
@@ -33,7 +75,8 @@ def status(tag, message):
     if _use_color() and tag in _COLORS:
         label = f"{_COLORS[tag]}{label}{_RESET}"
     message = scrub(str(message))
-    print(f"{label} {message}", flush=True)
+    shown = fill(message, " " * (len(tag) + 3), "  ")[len(tag) + 3:]     # the label is added after wrapping
+    print(f"{label} {shown}", flush=True)
     log.log(_LEVELS.get(tag, logging.INFO), "[%s] %s", tag, message)
     if HEADLESS is not None:
         HEADLESS.message(tag, message)
@@ -89,7 +132,8 @@ def kv(pairs, indent=0):
         return
     w = max(len(str(k)) for k, _ in pairs)
     for k, v in pairs:
-        print(" " * indent + f"{str(k) + ':':<{w + 1}} {v}")
+        lead = " " * indent + f"{str(k) + ':':<{w + 1}} "
+        print(fill(v, lead, " " * (len(lead) if width() - len(lead) >= 35 else indent + 4)))
 
 
 def table(rows, headers, max_col=40):
@@ -99,11 +143,18 @@ def table(rows, headers, max_col=40):
     cells = [[str(c) if c is not None else "" for c in r] for r in rows]
     cells = [[c if len(c) <= max_col else c[: max_col - 3] + "..." for c in r] for r in cells]
     widths = [max(len(h), *(len(r[i]) for r in cells)) for i, h in enumerate(headers)]
+    if sys.stdout.isatty() and sum(widths) + 2 * len(widths) - 2 > shutil.get_terminal_size((80, 20)).columns:
+        for r in cells:                          # too wide for this window: one value per line
+            print(fill(r[0], f"- {headers[0]}: ", "    "))
+            for h, c in zip(headers[1:], r[1:]):
+                if c:
+                    print(fill(c, f"    {h}: ", "      "))
+        return
     fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-    print(fmt.format(*headers))
+    print(fmt.format(*headers).rstrip())
     print("  ".join("-" * w for w in widths))
     for r in cells:
-        print(fmt.format(*r))
+        print(fmt.format(*r).rstrip())
 
 
 def _input(prompt):
@@ -153,8 +204,8 @@ def ask_yes_no(prompt, default=False, key=None, extra=None):
         print("  Please answer y or n.")
 
 
-def choose(title, options, prompt="Select", default=None, key=None, allowed=None, extra=None):
-    """Numbered menu. Returns the 0-based index of the chosen option.
+def choose(title, options, prompt="Select", default=None, key=None, allowed=None, extra=None, groups=None):
+    """Numbered menu. Returns the 0-based index of the chosen option. groups: {index: heading printed before it}.
 
     allowed: in headless mode, the option indices a caller may choose (e.g. not "review again")."""
     if HEADLESS is not None:
@@ -163,7 +214,9 @@ def choose(title, options, prompt="Select", default=None, key=None, allowed=None
     if title:
         section(title)
     for i, opt in enumerate(options, 1):
-        print(f"  {i}. {opt}")
+        if groups and i - 1 in groups:
+            print(f"\n {groups[i - 1]}")
+        print(fill(opt, f"  {i:>{len(str(len(options)))}}. ", "      "))
     rule("-")
     while True:
         d = f" [{default + 1}]" if default is not None else ""
@@ -243,6 +296,10 @@ def explain_failure(err):
         "safe after fixing the cause above; resuming repeats only this step (and the steps after it), nothing "
         "already completed is lost" if stage else "yes, after fixing the cause above")
     pairs += [("Impact", scrub(str(impact))), ("Retry", scrub(str(retry)))]
+    where = logger.logs_dir()
+    if where is not None:
+        own = where / str(stage) if stage else None
+        pairs.append(("Log files", str(own if own is not None and own.is_dir() else where / "pipeline_errors.log")))
     kv(pairs)
     rule("!")
     if HEADLESS is not None:

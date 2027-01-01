@@ -265,17 +265,60 @@ def test_ena_failure_falls_back_to_sra_without_mixing_mates(tmp_path, monkeypatc
     assert (fq / "SRR0000002_1.fastq.gz.other_archive").read_bytes() == b"from ENA"
 
 
+@pytest.mark.parametrize("archive,extra", [("SRR0000001.sra", 0), ("SRR0000001.sralite", 3)])
+def test_sra_archive_is_recorded_and_nothing_is_dropped_silently(tmp_path, monkeypatch, capsys, archive, extra):
+    """Which archive was used, whether its base qualities are simplified, and how many unpaired reads were left out."""
+    from rnaseq_pipeline import runner, sra_manager
+
+    def run(cmd, **kw):
+        if cmd[0] == "prefetch":
+            (tmp_path / "raw" / "SRR0000001").mkdir(parents=True)
+            (tmp_path / "raw" / "SRR0000001" / archive).write_bytes(b"archive")
+        elif cmd[0] == "fasterq-dump":
+            work = Path(cmd[cmd.index("-O") + 1])
+            for name, n in (("_1", 5), ("_2", 5), ("", extra)):
+                if n:
+                    (work / f"SRR0000001{name}.fastq").write_text("@r\nA\n+\nI\n" * n)
+        elif cmd[0] in ("pigz", "gzip"):
+            Path(cmd[-1]).rename(f"{cmd[-1]}.gz")
+    monkeypatch.setattr(runner, "run", run)
+    record = {}
+    sra_manager.download_run("SRR0000001", tmp_path / "raw", tmp_path / "fq", tmp_path / "tmp", 1, True, record=record)
+    out = capsys.readouterr().out
+    assert record["file"] == archive and record["bytes"] == 7 and len(record["sha256"]) == 64
+    assert record["simplified_quality"] is (extra > 0) and record["reads_left_out"] == extra
+    assert ("SRA Lite" in out) is (extra > 0) and ("3 unpaired" in out) is (extra > 0)
+
+
+@pytest.mark.parametrize("stated,pilot,warned", [("100", None, False), ("120", None, True), ("120", 100, False),
+                                                  ("", None, False)])
+def test_read_number_is_compared_with_the_archive(tmp_path, capsys, good_pair, stated, pilot, warned):
+    from rnaseq_pipeline import environment_manager as EM, system_check as SC, workflow
+    from rnaseq_pipeline.project import Project
+    p = Project.create("n", tmp_path)
+    p.add_sample("SRR0000001", source="sra", accession="SRR0000001", layout="PAIRED", r1=str(good_pair[0]),
+                 r2=str(good_pair[1]), metadata={"read_count": stated}, pilot_max_reads=pilot,
+                 archive={"reads_left_out": 20})
+    p.state["read_type"] = "paired"
+    p.save()
+    cfg = p.config()
+    workflow.FastqVerifyStage().execute(workflow.Context(p, cfg, EM.Environments(cfg), SC.collect(p.root)))
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("100 read pairs, but the archive states 120" in out) is warned
+    assert bool(p.samples["SRR0000001"].get("archive_difference")) is warned
+
+
 # ---------------------------------------------------------------- P2 finding H11: stalled / flaky connections
 def test_stalled_transfer_is_aborted_and_resumed(server, tmp_path):
     """Observed in the real-data run: the connection stopped delivering data and curl waited indefinitely."""
     import time
     Handler.stalls_left = 1
-    t0 = time.time()
+    t0 = time.monotonic()
     out = net.download(f"{server}/stall.bin", tmp_path / "s.bin", stage="t", log_file=tmp_path / "dl.log",
                        retries=2, expected_md5=MD5, stall_timeout=2)
     assert out.read_bytes() == DATA
     # aborting (2 s) + curl's retry delay (5 s) + the rest takes ~13 s; waiting out the stall would take >= 120 s
-    assert time.time() - t0 < 60, "the stalled transfer was not aborted"
+    assert time.monotonic() - t0 < 60, "the stalled transfer was not aborted"
 
 
 def test_drops_with_progress_do_not_exhaust_retries(server, tmp_path):

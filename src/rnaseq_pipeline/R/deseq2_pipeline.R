@@ -88,6 +88,19 @@ main <- function() {
   saveRDS(dds, file.path(p$out_dir, "dds.rds"))
 
   # ---- 8. normalized counts --------------------------------------------------
+  # With 7 or more replicates DESeq() replaces single outlier counts (Cook's distance above the cutoff) by the
+  # trimmed mean and fits the gene again. Every replacement is recorded, so the results can be checked without R.
+  original <- counts(dds)
+  fit <- if ("replaceCounts" %in% assayNames(dds)) assays(dds)[["replaceCounts"]] else original
+  changed <- which(fit != original, arr.ind = TRUE)
+  npar <- ncol(attr(dds, "modelMatrix"))
+  changes <- data.frame(gene_id = rownames(original)[changed[, 1]], sample = colnames(original)[changed[, 2]],
+                        original = original[changed], fitted = fit[changed],
+                        cooks = assays(dds)[["cooks"]][changed],
+                        cooks_cutoff = rep(qf(0.99, npar, ncol(dds) - npar), nrow(changed)))
+  write_tsv_df(changes, file.path(p$out_dir, "replacements.tsv"))
+  if (nrow(changes)) msg("INFO", sprintf("%d outlier count(s) in %d gene(s) replaced before the final fit (replacements.tsv)",
+                                         nrow(changes), length(unique(changes$gene_id))))
   nc <- counts(dds, normalized = TRUE)
   write_tsv_df(data.frame(gene_id = rownames(nc), round(nc, 4), check.names = FALSE),
                file.path(p$out_dir, "normalized_counts.tsv"))
@@ -99,7 +112,7 @@ main <- function() {
   qc <- run_qc_plots(dds, m, tr, meta, vars, voi, p)
 
   # ---- 9-10. contrasts -------------------------------------------------------
-  summary <- list(genes_input = nrow(m), genes_tested = nrow(dds), min_samples_filter = min_samples,
+  summary <- list(replacement_count = nrow(changes), genes_input = nrow(m), genes_tested = nrow(dds), min_samples_filter = min_samples,
                   formula = p$formula, reference_level = p$reference_level,
                   alpha = p$alpha, log2fc_threshold = p$log2fc_threshold, contrasts = list(),
                   qc_plots = qc)

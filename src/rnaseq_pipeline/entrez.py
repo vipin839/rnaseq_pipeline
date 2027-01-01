@@ -27,15 +27,16 @@ def configure(cfg):
     _state["email"] = (n.get("email") or "").strip()
     _state["api_key"] = (n.get("api_key") or "").strip()
     secrets.register(_state["api_key"])
+    secrets.register(_state["email"])
     _state["min_interval"] = 1 / 10 if _state["api_key"] else 1 / 3
 
 
 def _throttle():
     with _lock:
-        wait = _state["min_interval"] - (time.time() - _state["last"])
+        wait = _state["min_interval"] - (time.monotonic() - _state["last"])
         if wait > 0:
             time.sleep(wait)
-        _state["last"] = time.time()
+        _state["last"] = time.monotonic()
 
 
 def _params(extra):
