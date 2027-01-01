@@ -43,6 +43,7 @@ Numbers of tests and the outcome of the last complete run: docs/verification_res
 | `pipx install git+https://github.com/vipin839/rnaseq_pipeline.git` | clean HOME and PATH | installs `rnaseq-pipeline` and `rnaseq_pipeline`; `--version` 1.1.0; package data found |
 | Bioconda recipe | `bioconda-utils lint`; `conda-build` with the sdist as source; recipe tests in a fresh env | lint OK; build OK; tests pass incl. `--check` (0 failed) |
 | GitHub Actions | lint, 8 unit jobs (Ubuntu 22.04/24.04 × Python 3.10–3.13), package, integration with the real tools | all 11 jobs green (commit 98e520c) |
+| GitHub Actions, 1.2.0 | the same, and every test, none skipped, on Ubuntu 22.04 with Python 3.10 and on Ubuntu 24.04 with Python 3.13 | all 13 jobs green (commit 93e3d9c, 1 January 2027): 723 of 723 tests on both |
 
 ## Synthetic truth dataset
 

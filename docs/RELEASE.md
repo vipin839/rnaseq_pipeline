@@ -8,8 +8,9 @@ it, and `tests/unit/test_release.py` fails if the CHANGELOG top entry or the Bio
 What was tested, and where, is in docs/verification_results.md. The tag `v1.2.0` marks the source; the GitHub release, PyPI and
 Bioconda are separate steps, done only on the owner's request. Before they are done:
 
-1. CI must be green on the released commit: it is the only test on Ubuntu 22.04 and on Linux outside WSL2. It runs every
-   test, none skipped, on Ubuntu 22.04 with Python 3.10 and on Ubuntu 24.04 with Python 3.13, and the fast tests on all versions between.
+1. CI must be green on the released commit. It is the only test on Ubuntu 22.04 and on Linux outside WSL2: every test, none
+   skipped, on Ubuntu 22.04 with Python 3.10 and on Ubuntu 24.04 with Python 3.13, and the fast tests on all versions between.
+   Done on 1 January 2027 (commit 93e3d9c): 13 jobs green, 723 of 723 tests in both complete ones.
 2. The recipe has no checksum on purpose (`sha256: none-yet…`): it can only be made from the published tag (step 5).
 3. Publish `install.sh`, `SHA256SUMS` and the wheel **together** as files of the GitHub release:
    `cp packaging/bootstrap/install.sh dist/ && (cd dist && sha256sum *.whl *.tar.gz install.sh > SHA256SUMS)`.

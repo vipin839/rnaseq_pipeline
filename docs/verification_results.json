@@ -1,7 +1,7 @@
 {
- "environment": "WSL2 (kernel 6.6.87.2), Ubuntu 24.04, Python 3.12.3, 12 cores, 15 GB memory, 2026-12-31",
+ "environment": "WSL2 (kernel 6.6.87.2), Ubuntu 24.04, Python 3.12.3, 12 cores, 15 GB memory, 2027-01-01",
  "tests_run": {
-  "PASS": 714,
+  "PASS": 723,
   "FAIL": 0,
   "BLOCKED": 0
  },
@@ -17,7 +17,7 @@
     "failure/test_downloads.py::test_verified_download"
    ],
    "test_cases": 2,
-   "seconds": 169.8
+   "seconds": 214.6
   },
   {
    "id": "01-invalid_input",
@@ -31,8 +31,8 @@
     "unit/test_menus.py",
     "unit/test_safeguards.py"
    ],
-   "test_cases": 83,
-   "seconds": 6.2
+   "test_cases": 86,
+   "seconds": 9.6
   },
   {
    "id": "01-missing_or_damaged_result",
@@ -44,7 +44,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "01-silent_failure",
@@ -82,7 +82,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "01-interruption",
@@ -107,7 +107,7 @@
     "unit/test_review.py"
    ],
    "test_cases": 35,
-   "seconds": 2.0
+   "seconds": 2.8
   },
   {
    "id": "01-forced_rerun",
@@ -119,7 +119,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[data_acquired]"
    ],
    "test_cases": 1,
-   "seconds": 2.7
+   "seconds": 3.2
   },
   {
    "id": "01-unrelated_work",
@@ -131,7 +131,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[data_acquired]"
    ],
    "test_cases": 1,
-   "seconds": 2.7
+   "seconds": 3.2
   },
   {
    "id": "02-success",
@@ -143,7 +143,7 @@
     "integration/test_end_to_end.py::test_all_stages_checkpointed"
    ],
    "test_cases": 1,
-   "seconds": 169.8
+   "seconds": 214.6
   },
   {
    "id": "02-invalid_input",
@@ -156,7 +156,7 @@
     "unit/test_fastq_validator.py"
    ],
    "test_cases": 15,
-   "seconds": 3.4
+   "seconds": 4.4
   },
   {
    "id": "02-missing_or_damaged_result",
@@ -168,7 +168,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "02-silent_failure",
@@ -197,7 +197,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "02-interruption",
@@ -210,7 +210,7 @@
     "integration/test_headless_contract.py::test_sigterm_ends_with_143_and_the_next_run_continues"
    ],
    "test_cases": 2,
-   "seconds": 28.7
+   "seconds": 35.8
   },
   {
    "id": "02-changed_input_or_option",
@@ -222,7 +222,7 @@
     "unit/test_review.py"
    ],
    "test_cases": 35,
-   "seconds": 2.0
+   "seconds": 2.8
   },
   {
    "id": "02-forced_rerun",
@@ -234,7 +234,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[fastq_verified]"
    ],
    "test_cases": 1,
-   "seconds": 2.5
+   "seconds": 2.9
   },
   {
    "id": "02-unrelated_work",
@@ -246,7 +246,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[fastq_verified]"
    ],
    "test_cases": 1,
-   "seconds": 2.5
+   "seconds": 2.9
   },
   {
    "id": "03-success",
@@ -271,7 +271,7 @@
     "integration/test_end_to_end.py::test_multiqc_must_include_every_input"
    ],
    "test_cases": 2,
-   "seconds": 5.6
+   "seconds": 7.0
   },
   {
    "id": "03-missing_or_damaged_result",
@@ -283,7 +283,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "03-silent_failure",
@@ -296,7 +296,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
    ],
    "test_cases": 2,
-   "seconds": 138.5
+   "seconds": 176.9
   },
   {
    "id": "03-process_failure",
@@ -309,7 +309,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
    ],
    "test_cases": 2,
-   "seconds": 138.5
+   "seconds": 176.9
   },
   {
    "id": "03-clean_resume",
@@ -322,7 +322,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "03-interruption",
@@ -335,7 +335,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
    ],
    "test_cases": 2,
-   "seconds": 138.5
+   "seconds": 176.9
   },
   {
    "id": "03-changed_input_or_option",
@@ -360,7 +360,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
    ],
    "test_cases": 2,
-   "seconds": 138.5
+   "seconds": 176.9
   },
   {
    "id": "03-unrelated_work",
@@ -373,7 +373,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[multiqc]"
    ],
    "test_cases": 2,
-   "seconds": 138.5
+   "seconds": 176.9
   },
   {
    "id": "04-success",
@@ -386,7 +386,7 @@
     "integration/test_end_to_end.py::test_quality_gate_review_shows_evidence_then_returns_to_decision"
    ],
    "test_cases": 2,
-   "seconds": 0.2
+   "seconds": 0.4
   },
   {
    "id": "04-invalid_input",
@@ -398,7 +398,7 @@
     "integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop"
    ],
    "test_cases": 1,
-   "seconds": 26.1
+   "seconds": 29.9
   },
   {
    "id": "04-missing_or_damaged_result",
@@ -410,7 +410,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "04-silent_failure",
@@ -439,7 +439,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "04-interruption",
@@ -451,7 +451,7 @@
     "integration/test_headless_contract.py::test_question_repeated_calls_and_a_recorded_stop"
    ],
    "test_cases": 1,
-   "seconds": 26.1
+   "seconds": 29.9
   },
   {
    "id": "04-changed_input_or_option",
@@ -464,7 +464,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[trimming decision edited-<lambda>-quality_assessed]"
    ],
    "test_cases": 2,
-   "seconds": 0.4
+   "seconds": 0.6
   },
   {
    "id": "04-forced_rerun",
@@ -476,7 +476,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[quality_assessed]"
    ],
    "test_cases": 1,
-   "seconds": 2.3
+   "seconds": 3.7
   },
   {
    "id": "04-unrelated_work",
@@ -488,7 +488,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[quality_assessed]"
    ],
    "test_cases": 1,
-   "seconds": 2.3
+   "seconds": 3.7
   },
   {
    "id": "05-success",
@@ -512,7 +512,7 @@
     "unit/test_safeguards.py"
    ],
    "test_cases": 46,
-   "seconds": 0.6
+   "seconds": 1.0
   },
   {
    "id": "05-missing_or_damaged_result",
@@ -524,7 +524,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "05-silent_failure",
@@ -536,7 +536,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
    ],
    "test_cases": 1,
-   "seconds": 69.4
+   "seconds": 94.1
   },
   {
    "id": "05-process_failure",
@@ -548,7 +548,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
    ],
    "test_cases": 1,
-   "seconds": 69.4
+   "seconds": 94.1
   },
   {
    "id": "05-clean_resume",
@@ -561,7 +561,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "05-interruption",
@@ -573,7 +573,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
    ],
    "test_cases": 1,
-   "seconds": 69.4
+   "seconds": 94.1
   },
   {
    "id": "05-changed_input_or_option",
@@ -597,7 +597,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
    ],
    "test_cases": 1,
-   "seconds": 69.4
+   "seconds": 94.1
   },
   {
    "id": "05-unrelated_work",
@@ -609,7 +609,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[fastp]"
    ],
    "test_cases": 1,
-   "seconds": 69.4
+   "seconds": 94.1
   },
   {
    "id": "06-success",
@@ -621,7 +621,7 @@
     "integration/test_reference_identity.py::test_unchanged_reference_is_not_built_again"
    ],
    "test_cases": 1,
-   "seconds": 0.5
+   "seconds": 0.8
   },
   {
    "id": "06-invalid_input",
@@ -635,7 +635,7 @@
     "unit/test_gff3_to_gtf.py"
    ],
    "test_cases": 44,
-   "seconds": 2.4
+   "seconds": 3.9
   },
   {
    "id": "06-missing_or_damaged_result",
@@ -647,7 +647,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "06-silent_failure",
@@ -659,7 +659,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
    ],
    "test_cases": 1,
-   "seconds": 49.5
+   "seconds": 68.6
   },
   {
    "id": "06-process_failure",
@@ -671,7 +671,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
    ],
    "test_cases": 1,
-   "seconds": 49.5
+   "seconds": 68.6
   },
   {
    "id": "06-clean_resume",
@@ -684,7 +684,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "06-interruption",
@@ -696,7 +696,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
    ],
    "test_cases": 1,
-   "seconds": 49.5
+   "seconds": 68.6
   },
   {
    "id": "06-changed_input_or_option",
@@ -710,7 +710,7 @@
     "integration/test_end_to_end.py::test_reference_file_change_invalidates_downstream"
    ],
    "test_cases": 3,
-   "seconds": 2.6
+   "seconds": 3.9
   },
   {
    "id": "06-forced_rerun",
@@ -722,7 +722,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
    ],
    "test_cases": 1,
-   "seconds": 49.5
+   "seconds": 68.6
   },
   {
    "id": "06-unrelated_work",
@@ -734,7 +734,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-build]"
    ],
    "test_cases": 1,
-   "seconds": 49.5
+   "seconds": 68.6
   },
   {
    "id": "07-success",
@@ -759,7 +759,7 @@
     "integration/test_reference_identity.py::test_damaged_index_is_not_used"
    ],
    "test_cases": 2,
-   "seconds": 0.7
+   "seconds": 1.1
   },
   {
    "id": "07-missing_or_damaged_result",
@@ -771,7 +771,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "07-silent_failure",
@@ -784,7 +784,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
    ],
    "test_cases": 2,
-   "seconds": 120.7
+   "seconds": 163.0
   },
   {
    "id": "07-process_failure",
@@ -797,7 +797,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
    ],
    "test_cases": 2,
-   "seconds": 120.7
+   "seconds": 163.0
   },
   {
    "id": "07-clean_resume",
@@ -810,7 +810,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "07-interruption",
@@ -824,7 +824,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[hisat2-x]"
    ],
    "test_cases": 3,
-   "seconds": 138.0
+   "seconds": 186.6
   },
   {
    "id": "07-changed_input_or_option",
@@ -836,7 +836,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[hisat2 option changed-<lambda>-alignment_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "07-forced_rerun",
@@ -849,7 +849,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
    ],
    "test_cases": 2,
-   "seconds": 120.7
+   "seconds": 163.0
   },
   {
    "id": "07-unrelated_work",
@@ -862,7 +862,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolssort]"
    ],
    "test_cases": 2,
-   "seconds": 120.7
+   "seconds": 163.0
   },
   {
    "id": "08-success",
@@ -875,7 +875,7 @@
     "integration/test_end_to_end.py::test_report_validates_against_result_files"
    ],
    "test_cases": 2,
-   "seconds": 0.0
+   "seconds": 0.1
   },
   {
    "id": "08-invalid_input",
@@ -899,7 +899,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "08-silent_failure",
@@ -911,7 +911,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
    ],
    "test_cases": 1,
-   "seconds": 37.1
+   "seconds": 50.7
   },
   {
    "id": "08-process_failure",
@@ -923,7 +923,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
    ],
    "test_cases": 1,
-   "seconds": 37.1
+   "seconds": 50.7
   },
   {
    "id": "08-clean_resume",
@@ -936,7 +936,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "08-interruption",
@@ -948,7 +948,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
    ],
    "test_cases": 1,
-   "seconds": 37.1
+   "seconds": 50.7
   },
   {
    "id": "08-changed_input_or_option",
@@ -960,7 +960,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[BAM truncated-<lambda>-alignment_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "08-forced_rerun",
@@ -972,7 +972,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
    ],
    "test_cases": 1,
-   "seconds": 37.1
+   "seconds": 50.7
   },
   {
    "id": "08-unrelated_work",
@@ -984,7 +984,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[samtoolsflagstat]"
    ],
    "test_cases": 1,
-   "seconds": 37.1
+   "seconds": 50.7
   },
   {
    "id": "09-success",
@@ -997,7 +997,7 @@
     "integration/test_library_types.py::test_library_type_inferred_and_counted"
    ],
    "test_cases": 4,
-   "seconds": 130.1
+   "seconds": 175.0
   },
   {
    "id": "09-invalid_input",
@@ -1009,7 +1009,7 @@
     "integration/test_library_types.py::test_wrong_strandedness_is_caught"
    ],
    "test_cases": 1,
-   "seconds": 44.7
+   "seconds": 65.1
   },
   {
    "id": "09-missing_or_damaged_result",
@@ -1021,7 +1021,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "09-silent_failure",
@@ -1033,7 +1033,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
    ],
    "test_cases": 1,
-   "seconds": 9.9
+   "seconds": 14.2
   },
   {
    "id": "09-process_failure",
@@ -1045,7 +1045,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
    ],
    "test_cases": 1,
-   "seconds": 9.9
+   "seconds": 14.2
   },
   {
    "id": "09-clean_resume",
@@ -1058,7 +1058,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "09-interruption",
@@ -1070,7 +1070,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
    ],
    "test_cases": 1,
-   "seconds": 9.9
+   "seconds": 14.2
   },
   {
    "id": "09-changed_input_or_option",
@@ -1083,7 +1083,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness decision edited-<lambda>-strandedness_determined]"
    ],
    "test_cases": 2,
-   "seconds": 0.6
+   "seconds": 1.0
   },
   {
    "id": "09-forced_rerun",
@@ -1095,7 +1095,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
    ],
    "test_cases": 1,
-   "seconds": 9.9
+   "seconds": 14.2
   },
   {
    "id": "09-unrelated_work",
@@ -1107,7 +1107,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[infer_experiment.py]"
    ],
    "test_cases": 1,
-   "seconds": 9.9
+   "seconds": 14.2
   },
   {
    "id": "10-success",
@@ -1119,7 +1119,7 @@
     "integration/test_end_to_end.py::test_all_stages_checkpointed"
    ],
    "test_cases": 1,
-   "seconds": 169.8
+   "seconds": 214.6
   },
   {
    "id": "10-invalid_input",
@@ -1131,7 +1131,7 @@
     "integration/test_end_to_end.py::test_stringtie_gets_an_annotation_it_can_parse"
    ],
    "test_cases": 2,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "10-missing_or_damaged_result",
@@ -1143,7 +1143,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "10-silent_failure",
@@ -1155,7 +1155,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
    ],
    "test_cases": 1,
-   "seconds": 15.5
+   "seconds": 19.6
   },
   {
    "id": "10-process_failure",
@@ -1167,7 +1167,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
    ],
    "test_cases": 1,
-   "seconds": 15.5
+   "seconds": 19.6
   },
   {
    "id": "10-clean_resume",
@@ -1180,7 +1180,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "10-interruption",
@@ -1192,7 +1192,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
    ],
    "test_cases": 1,
-   "seconds": 15.5
+   "seconds": 19.6
   },
   {
    "id": "10-changed_input_or_option",
@@ -1204,7 +1204,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[strandedness setting changed-<lambda>-strandedness_determined]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.5
   },
   {
    "id": "10-forced_rerun",
@@ -1216,7 +1216,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
    ],
    "test_cases": 1,
-   "seconds": 15.5
+   "seconds": 19.6
   },
   {
    "id": "10-unrelated_work",
@@ -1228,7 +1228,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[stringtie]"
    ],
    "test_cases": 1,
-   "seconds": 15.5
+   "seconds": 19.6
   },
   {
    "id": "11-success",
@@ -1252,7 +1252,7 @@
     "integration/test_library_types.py::test_wrong_strandedness_is_caught"
    ],
    "test_cases": 1,
-   "seconds": 44.7
+   "seconds": 65.1
   },
   {
    "id": "11-missing_or_damaged_result",
@@ -1264,7 +1264,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "11-silent_failure",
@@ -1276,7 +1276,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
    ],
    "test_cases": 1,
-   "seconds": 26.3
+   "seconds": 32.7
   },
   {
    "id": "11-process_failure",
@@ -1288,7 +1288,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
    ],
    "test_cases": 1,
-   "seconds": 26.3
+   "seconds": 32.7
   },
   {
    "id": "11-clean_resume",
@@ -1301,7 +1301,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "11-interruption",
@@ -1313,7 +1313,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
    ],
    "test_cases": 1,
-   "seconds": 26.3
+   "seconds": 32.7
   },
   {
    "id": "11-changed_input_or_option",
@@ -1325,7 +1325,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[featureCounts MAPQ changed-<lambda>-featurecounts_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "11-forced_rerun",
@@ -1337,7 +1337,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
    ],
    "test_cases": 1,
-   "seconds": 26.3
+   "seconds": 32.7
   },
   {
    "id": "11-unrelated_work",
@@ -1349,7 +1349,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[featureCounts]"
    ],
    "test_cases": 1,
-   "seconds": 26.3
+   "seconds": 32.7
   },
   {
    "id": "12-success",
@@ -1362,7 +1362,7 @@
     "integration/test_end_to_end.py::test_count_matrix_rebuilds_in_a_moved_project"
    ],
    "test_cases": 2,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "12-invalid_input",
@@ -1374,7 +1374,7 @@
     "unit/test_validation_units.py"
    ],
    "test_cases": 118,
-   "seconds": 0.9
+   "seconds": 1.3
   },
   {
    "id": "12-missing_or_damaged_result",
@@ -1386,7 +1386,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "12-silent_failure",
@@ -1406,7 +1406,7 @@
     "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "12-clean_resume",
@@ -1419,7 +1419,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "12-interruption",
@@ -1431,7 +1431,7 @@
     "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[count_matrix_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "12-changed_input_or_option",
@@ -1443,7 +1443,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[count matrix edited-<lambda>-count_matrix_completed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "12-forced_rerun",
@@ -1455,7 +1455,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[count_matrix_completed]"
    ],
    "test_cases": 1,
-   "seconds": 2.4
+   "seconds": 2.5
   },
   {
    "id": "12-unrelated_work",
@@ -1467,7 +1467,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[count_matrix_completed]"
    ],
    "test_cases": 1,
-   "seconds": 2.4
+   "seconds": 2.5
   },
   {
    "id": "13-success",
@@ -1492,7 +1492,7 @@
     "integration/test_headless.py::test_design_problem_reported_back"
    ],
    "test_cases": 5,
-   "seconds": 5.6
+   "seconds": 7.2
   },
   {
    "id": "13-missing_or_damaged_result",
@@ -1504,7 +1504,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "13-silent_failure",
@@ -1524,7 +1524,7 @@
     "integration/test_end_to_end.py::test_r_failure_is_explained"
    ],
    "test_cases": 2,
-   "seconds": 1.0
+   "seconds": 1.5
   },
   {
    "id": "13-clean_resume",
@@ -1537,7 +1537,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "13-interruption",
@@ -1557,7 +1557,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[metadata edited after confirmation-<lambda>-design_confirmed]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "13-forced_rerun",
@@ -1569,7 +1569,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[design_confirmed]"
    ],
    "test_cases": 1,
-   "seconds": 28.0
+   "seconds": 39.3
   },
   {
    "id": "13-unrelated_work",
@@ -1581,7 +1581,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[design_confirmed]"
    ],
    "test_cases": 1,
-   "seconds": 28.0
+   "seconds": 39.3
   },
   {
    "id": "14-success",
@@ -1594,7 +1594,7 @@
     "integration/test_deseq2_evidence.py"
    ],
    "test_cases": 12,
-   "seconds": 198.4
+   "seconds": 250.5
   },
   {
    "id": "14-invalid_input",
@@ -1607,7 +1607,7 @@
     "integration/test_deseq2_evidence.py::test_edited_results_are_refused"
    ],
    "test_cases": 6,
-   "seconds": 16.7
+   "seconds": 21.8
   },
   {
    "id": "14-missing_or_damaged_result",
@@ -1619,7 +1619,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "14-silent_failure",
@@ -1631,7 +1631,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
    ],
    "test_cases": 1,
-   "seconds": 22.7
+   "seconds": 33.5
   },
   {
    "id": "14-process_failure",
@@ -1644,7 +1644,7 @@
     "integration/test_end_to_end.py::test_r_failure_is_explained"
    ],
    "test_cases": 3,
-   "seconds": 23.7
+   "seconds": 35.0
   },
   {
    "id": "14-clean_resume",
@@ -1657,7 +1657,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "14-interruption",
@@ -1669,7 +1669,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
    ],
    "test_cases": 1,
-   "seconds": 22.7
+   "seconds": 33.5
   },
   {
    "id": "14-changed_input_or_option",
@@ -1682,7 +1682,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[log2FC threshold changed-<lambda>-deseq2_completed]"
    ],
    "test_cases": 2,
-   "seconds": 169.3
+   "seconds": 212.8
   },
   {
    "id": "14-forced_rerun",
@@ -1694,7 +1694,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
    ],
    "test_cases": 1,
-   "seconds": 22.7
+   "seconds": 33.5
   },
   {
    "id": "14-unrelated_work",
@@ -1706,7 +1706,7 @@
     "integration/test_stage_matrix.py::test_failing_silent_and_interrupted_program[Rscriptdeseq2_pipeline.R]"
    ],
    "test_cases": 1,
-   "seconds": 22.7
+   "seconds": 33.5
   },
   {
    "id": "15-success",
@@ -1720,7 +1720,7 @@
     "unit/test_report.py"
    ],
    "test_cases": 17,
-   "seconds": 1.8
+   "seconds": 2.6
   },
   {
    "id": "15-invalid_input",
@@ -1733,7 +1733,7 @@
     "integration/test_end_to_end.py::test_report_per_sample_numbers_checked"
    ],
    "test_cases": 12,
-   "seconds": 2.1
+   "seconds": 3.2
   },
   {
    "id": "15-missing_or_damaged_result",
@@ -1745,7 +1745,7 @@
     "integration/test_stage_matrix.py::test_missing_or_damaged_result_is_never_accepted"
    ],
    "test_cases": 15,
-   "seconds": 862.9
+   "seconds": 1150.6
   },
   {
    "id": "15-silent_failure",
@@ -1765,7 +1765,7 @@
     "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "15-clean_resume",
@@ -1778,7 +1778,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[unchanged-<lambda>-None]"
    ],
    "test_cases": 2,
-   "seconds": 1.1
+   "seconds": 1.6
   },
   {
    "id": "15-interruption",
@@ -1790,7 +1790,7 @@
     "unit/test_project_records.py::test_failure_after_a_change_never_shows_a_mixture[report_generated]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "id": "15-changed_input_or_option",
@@ -1802,7 +1802,7 @@
     "integration/test_end_to_end.py::test_resume_invalidation_matrix[report deleted-<lambda>-report_generated]"
    ],
    "test_cases": 1,
-   "seconds": 0.3
+   "seconds": 0.5
   },
   {
    "id": "15-forced_rerun",
@@ -1814,7 +1814,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[report_generated]"
    ],
    "test_cases": 1,
-   "seconds": 14.9
+   "seconds": 20.2
   },
   {
    "id": "15-unrelated_work",
@@ -1826,7 +1826,7 @@
     "integration/test_stage_matrix.py::test_step_without_a_program_is_run_again_on_request[report_generated]"
    ],
    "test_cases": 1,
-   "seconds": 14.9
+   "seconds": 20.2
   }
  ]
 }

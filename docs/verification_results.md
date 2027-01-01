@@ -1,8 +1,8 @@
 # Verification results
 
-Environment: WSL2 (kernel 6.6.87.2), Ubuntu 24.04, Python 3.12.3, 12 cores, 15 GB memory, 2026-12-31
+Environment: WSL2 (kernel 6.6.87.2), Ubuntu 24.04, Python 3.12.3, 12 cores, 15 GB memory, 2027-01-01
 
-Tests run: 714 (714 passed, 0 failed, 0 skipped). The reads are simulated with known truth; programs are the real ones unless a test simulates a failure of one.
+Tests run: 723 (723 passed, 0 failed, 0 skipped). The reads are simulated with known truth; programs are the real ones unless a test simulates a failure of one.
 
 Written by `tests/verification_table.py`; the tests behind each cell are in `tests/verification_matrix.yaml`, the details (test IDs, durations) in `verification_results.json`.
 
